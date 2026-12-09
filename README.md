@@ -25,8 +25,9 @@ The work is done by five local AI agents running on Hermes Agent with a local mo
 | 0 | Repos and leak guardrails | done |
 | 1 | Requirements, data flow diagram, HLD, LLD ([docs](docs/)) | done |
 | 2 | Ledger core: schema, CLI, tests | done |
-| 3 | Blacksmith: statement store, profile-driven parser, balance checks | in review |
-| 4–7 | Postman, Summarizer, Onboarder, Steward | planned |
+| 3 | Blacksmith: statement store, profile-driven parser, balance checks | done |
+| 4 | Postman: read-only mailbox fetch with sender authentication ([LLD §3.2](docs/lld.md)) | in review |
+| 5–7 | Summarizer, Onboarder, Steward | planned |
 
 ## Development
 
