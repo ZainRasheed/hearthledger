@@ -25,6 +25,7 @@ class Profile:
     closing_row: str | None = None
     skip_rows: list = field(default_factory=list)
     password_ref: str | None = None
+    account_regex: str | None = None
 
     @classmethod
     def from_dict(cls, d):
@@ -44,7 +45,8 @@ class Profile:
                    detect_text=[t.lower() for t in d.get("detect", {}).get("any_text", [])],
                    period_regex=d.get("period", {}).get("regex"),
                    opening_row=table.get("opening_row"), closing_row=table.get("closing_row"),
-                   skip_rows=table.get("skip_rows", []), password_ref=d.get("password_ref"))
+                   skip_rows=table.get("skip_rows", []), password_ref=d.get("password_ref"),
+                   account_regex=d.get("account", {}).get("regex"))
 
     def detects(self, text):
         low = (text or "").lower()

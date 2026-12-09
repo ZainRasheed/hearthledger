@@ -76,6 +76,51 @@ class AxisLayout(unittest.TestCase):
         st = parse_pages(pages, self.profile)
         self.assertEqual(st.opening_minor, 100000)
 
+    def assertKind(self, pages, kind):
+        with self.assertRaises(ParseError) as cm:
+            parse_pages(pages, self.profile)
+        self.assertEqual(cm.exception.kind, kind, str(cm.exception))
+        return str(cm.exception)
+
+    def test_missing_closing_row_fails(self):
+        pages = axis_pages(ROWS_P1, ROWS_P2)
+        pages[1].tables[0].pop()
+        self.assertKind(pages, "parse_failed")
+
+    def test_missing_opening_row_fails(self):
+        pages = axis_pages(ROWS_P1, ROWS_P2)
+        del pages[0].tables[1][2]
+        self.assertKind(pages, "parse_failed")
+
+    def test_unrecognised_wider_table_after_header_fails(self):
+        pages = axis_pages(ROWS_P1, [])
+        pages[1].tables.insert(0, [["02-10-2026", "NEFT/N1/ACME TEST LTD", "", "", "100.00", "1,000.00", "x"]])
+        self.assertKind(pages, "parse_failed")
+
+    def test_blank_balance_does_not_skip_the_check(self):
+        rows = [["01-10-2026", "UPI/P2M/412345678901/Tea Stall", "", "40.00", "", ""],
+                ["01-10-2026", "UPI/P2M/412345678902/Book Shop", "", "60.00", "", "899.00"]]
+        self.assertKind(axis_pages(rows, ROWS_P2), "unbalanced")
+
+    def test_error_messages_carry_no_narration_or_amounts(self):
+        both = [["01-10-2026", "UPI/P2A/412345678901/Ravi Test", "", "40.00", "5.00", "960.00"]]
+        msg = self.assertKind(axis_pages(both, ROWS_P2), "parse_failed")
+        bad = [ROWS_P1[0], ["01-10-2026", "UPI/P2M/412345678902/Book Shop", "", "60.00", "", "899.00"]]
+        msg += self.assertKind(axis_pages(bad, ROWS_P2), "unbalanced")
+        msg += self.assertKind(axis_pages(ROWS_P1, ROWS_P2, closing="1,001.00"), "unbalanced")
+        for leaked in ("Ravi", "4123", "40.00", "899", "960", "1,001", "1001"):
+            self.assertNotIn(leaked, msg)
+        self.assertIn("row 1", msg)
+
+    def test_merged_amount_cell_is_parse_failed_not_a_crash(self):
+        rows = [["01-10-2026", "UPI/P2M/412345678901/Tea Stall", "", "1,000.00\n2,000.00", "", "960.00"]]
+        msg = self.assertKind(axis_pages(rows, ROWS_P2), "parse_failed")
+        self.assertNotIn("1,000.00", msg)
+
+    def test_account_hint_is_last4_of_the_printed_number(self):
+        st = parse_pages(axis_pages(ROWS_P1, ROWS_P2), self.profile)
+        self.assertEqual(st.account_last4, "0001")
+
     def test_no_header_means_parse_failed(self):
         with self.assertRaises(ParseError) as cm:
             parse_pages([Page(text="Axis Bank", tables=[[["a", "b"], ["c", "d"]]])], self.profile)

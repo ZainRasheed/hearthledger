@@ -28,6 +28,7 @@ class ParsedStatement:
     period_to: str | None = None
     opening_minor: int | None = None
     closing_minor: int | None = None
+    account_last4: str | None = None
     warnings: list = field(default_factory=list)
 
 
@@ -76,18 +77,21 @@ def _is_date(text):
         return False
 
 
-def _amount(row, cols, profile):
+def _amount(row, cols, profile, where):
     get = lambda f: _cell(row[cols[f]]) if f in cols and cols[f] < len(row) else ""
-    if profile.amount_style == "split":
-        dr, cr = parse_amount(get("debit")), parse_amount(get("credit"))
-        if dr is not None and cr is not None and dr and cr:
-            raise ParseError("parse_failed", f"row has both debit and credit: {_row_text(row)[:60]}")
-        if dr:
-            return -abs(dr)
-        if cr:
-            return abs(cr)
-        return None
-    amt = parse_amount(get("amount"))
+    try:
+        if profile.amount_style == "split":
+            dr, cr = parse_amount(get("debit")), parse_amount(get("credit"))
+            if dr and cr:
+                raise ParseError("parse_failed", f"{where} has both a debit and a credit")
+            if dr:
+                return -abs(dr)
+            if cr:
+                return abs(cr)
+            return None
+        amt = parse_amount(get("amount"))
+    except ValueError:
+        raise ParseError("parse_failed", f"{where}: amount cell is not a single amount") from None
     if amt is None:
         return None
     flag = get("drcr").lower().rstrip(".")
@@ -98,25 +102,47 @@ def _amount(row, cols, profile):
     return amt
 
 
+def _get(row, cols, fld):
+    idx = cols.get(fld)
+    return _cell(row[idx]) if idx is not None and idx < len(row) else ""
+
+
+def _has_dated_row(table):
+    return any(row and _is_date(_cell(row[0])) for row in table)
+
+
 def parse_pages(pages, profile):
+    """Messages in ParseError name row numbers and dates only: never narration or amounts."""
     text = "\n".join((p.text or "").replace("(cid:9)", " ") for p in pages)
     st = ParsedStatement(rows=[])
     if profile.period_regex:
         m = re.search(profile.period_regex, text, re.IGNORECASE)
         if m:
-            st.period_from, st.period_to = to_iso(m.group("from")), to_iso(m.group("to"))
+            try:
+                st.period_from, st.period_to = to_iso(m.group("from")), to_iso(m.group("to"))
+            except ValueError:
+                raise ParseError("parse_failed", "statement period is not a readable date range") from None
+    if profile.account_regex:
+        m = re.search(profile.account_regex, text, re.IGNORECASE)
+        tail = m.group("number")[-4:] if m else ""
+        st.account_last4 = tail if tail.isdigit() else None
 
     cols, header_width, done = None, None, False
+    opening_seen = closing_seen = False
     opening_rx = re.compile(profile.opening_row, re.I) if profile.opening_row else None
     closing_rx = re.compile(profile.closing_row, re.I) if profile.closing_row else None
     skip_rx = [re.compile(s, re.I) for s in profile.skip_rows]
-    for page in pages:
+    for page_no, page in enumerate(pages, 1):
         for table in page.tables:
             if done:
                 break
             width = max((len(r) for r in table), default=0)
             # A table without its own header continues the last one only if it is as wide.
             in_table = cols is not None and width == header_width
+            if cols is not None and not in_table and not any(_match_header(r, profile) for r in table) \
+                    and _has_dated_row(table):
+                raise ParseError("parse_failed", f"page {page_no} has a {width}-column table with dated rows "
+                                                 f"that doesn't match the {header_width}-column transaction table")
             for row in table:
                 header = _match_header(row, profile)
                 if header:
@@ -124,42 +150,56 @@ def parse_pages(pages, profile):
                     continue
                 if not in_table:
                     continue
-                active = cols
                 joined = _row_text(row)
                 if not joined:
                     continue
-                if opening_rx and opening_rx.search(joined):
-                    st.opening_minor = _balance_row_amount(row)
-                    continue
-                if closing_rx and closing_rx.search(joined):
-                    st.closing_minor = _balance_row_amount(row)
-                    done = True
-                    break
+                try:
+                    if opening_rx and opening_rx.search(joined):
+                        st.opening_minor, opening_seen = _balance_row_amount(row), True
+                        continue
+                    if closing_rx and closing_rx.search(joined):
+                        st.closing_minor, closing_seen, done = _balance_row_amount(row), True, True
+                        break
+                except ValueError:
+                    raise ParseError("parse_failed", "opening or closing balance is not readable") from None
                 if any(rx.search(joined) for rx in skip_rx):
                     continue
-                date_cell = _cell(row[active["date"]]) if active["date"] < len(row) else ""
-                narration = _cell(row[active["narration"]]) if active["narration"] < len(row) else ""
-                amount = _amount(row, active, profile)
-                if not _is_date(date_cell):
+                date_cell = _get(row, cols, "date")
+                narration = _get(row, cols, "narration")
+                is_dated = _is_date(date_cell)
+                n = len(st.rows)
+                where = f"row {n + 1} ({to_iso(date_cell)})" if is_dated else f"the line after row {n}"
+                amount = _amount(row, cols, profile, where)
+                if not is_dated:
                     if st.rows and narration and amount is None:
                         st.rows[-1]["narration"] = f"{st.rows[-1]['narration']} {narration}".strip()
+                        continue
+                    if amount is not None:
+                        raise ParseError("parse_failed", f"{where} has an amount but no readable date")
                     continue
                 if amount is None:
-                    st.warnings.append(f"skipped row without amount: {date_cell}")
-                    continue
-                ref_cell = _cell(row[active["reference"]]) if "reference" in active and active["reference"] < len(row) else ""
+                    raise ParseError("parse_failed", f"{where} has a date but no amount")
+                try:
+                    balance = parse_amount(_get(row, cols, "balance"))
+                except ValueError:
+                    raise ParseError("parse_failed", f"{where}: balance cell is not a single amount") from None
                 st.rows.append({
                     "tx_date": to_iso(date_cell),
                     "amount_minor": amount,
-                    "balance_minor": parse_amount(_cell(row[active["balance"]])) if active["balance"] < len(row) else None,
+                    "balance_minor": balance,
                     "narration": narration,
-                    "reference": ref_cell or None,
+                    "reference": _get(row, cols, "reference") or None,
                 })
         if done:
             break
 
     if cols is None:
         raise ParseError("parse_failed", f"no transaction table header found for {profile.name}")
+    if opening_rx and not opening_seen:
+        raise ParseError("parse_failed", "opening balance row not found (check table.opening_row)")
+    if closing_rx and not closing_seen:
+        raise ParseError("parse_failed", "closing balance row not found (check table.closing_row); "
+                                         "rows may be missing")
     if not st.rows:
         raise ParseError("parse_failed", "no transactions found")
     for r in st.rows:
@@ -172,22 +212,19 @@ def parse_pages(pages, profile):
 
 
 def _validate(st):
+    """Running balance from the opening balance; a row without a printed balance doesn't reset it."""
     first = st.rows[0]
-    prev = st.opening_minor
-    if prev is None and first["balance_minor"] is not None:
-        prev = st.opening_minor = first["balance_minor"] - first["amount_minor"]
+    if st.opening_minor is None:
+        if first["balance_minor"] is None:
+            raise ParseError("parse_failed", "no opening balance and the first row has no balance")
+        st.opening_minor = first["balance_minor"] - first["amount_minor"]
         st.warnings.append("opening balance derived from the first row")
+    expected = st.opening_minor
     for i, r in enumerate(st.rows, 1):
-        if r["balance_minor"] is None or prev is None:
-            prev = None if r["balance_minor"] is None else r["balance_minor"]
-            continue
-        if prev + r["amount_minor"] != r["balance_minor"]:
-            raise ParseError("unbalanced", f"row {i} ({r['tx_date']}): expected balance "
-                                           f"{(prev + r['amount_minor']) / 100:.2f}, statement says "
-                                           f"{r['balance_minor'] / 100:.2f}")
-        prev = r["balance_minor"]
-    if st.closing_minor is not None:
-        total = st.opening_minor + sum(r["amount_minor"] for r in st.rows) if st.opening_minor is not None else None
-        if total is not None and total != st.closing_minor:
-            raise ParseError("unbalanced", f"opening + rows = {total / 100:.2f}, closing balance says "
-                                           f"{st.closing_minor / 100:.2f}")
+        expected += r["amount_minor"]
+        if r["balance_minor"] is not None and r["balance_minor"] != expected:
+            raise ParseError("unbalanced", f"row {i} ({r['tx_date']}): balance doesn't follow from the "
+                                           "previous balance and this row's amount")
+    if st.closing_minor is not None and expected != st.closing_minor:
+        raise ParseError("unbalanced", "opening balance plus all rows doesn't equal the closing balance; "
+                                       "rows may be missing or misread")
