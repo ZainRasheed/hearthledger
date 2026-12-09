@@ -11,7 +11,7 @@ def extract_pages(path, password=None):
     try:
         import pdfplumber
     except ImportError as e:  # pragma: no cover - environment problem, not data
-        raise ParseError("parse_failed", "pdfplumber is not installed (pip install '.[pdf]')") from e
+        raise ParseError("parse_failed", "pdfplumber is not installed (pip install -r requirements-pdf.txt)") from e
     from pdfminer.pdfdocument import PDFPasswordIncorrect
     from pdfminer.pdfparser import PDFSyntaxError
     from pdfminer.psexceptions import PSException

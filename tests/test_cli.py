@@ -188,6 +188,7 @@ class StatementCommands(CliCase):
     def test_parse_with_nothing_to_do_is_ok(self):
         self.assertEqual(self.ok("parse")["results"], [])
 
+    @unittest.skipUnless(__import__("importlib").util.find_spec("pdfplumber"), "pdf extra not installed")
     def test_layout_of_unreadable_file_is_an_error(self):
         sid = self.ok("statement", "add", self._file(), "--account", self.acc)["statement_id"]
         code, data = self.run_cli("statement", "layout", sid)
