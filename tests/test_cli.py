@@ -187,3 +187,9 @@ class StatementCommands(CliCase):
 
     def test_parse_with_nothing_to_do_is_ok(self):
         self.assertEqual(self.ok("parse")["results"], [])
+
+    def test_layout_of_unreadable_file_is_an_error(self):
+        sid = self.ok("statement", "add", self._file(), "--account", self.acc)["statement_id"]
+        code, data = self.run_cli("statement", "layout", sid)
+        self.assertEqual(code, 1, data)
+        self.assertIn("not a readable PDF", data["error"])

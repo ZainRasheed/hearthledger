@@ -12,10 +12,12 @@ import shutil
 from . import ledger
 from .banks import load_profile
 from .config import SecretNotFound, resolve_secret
+from .layout import masked_layout
 from .pdf import PasswordNeeded, extract_pages
 from .statement_parser import ParseError, parse_pages
 
-__all__ = ["add_statement", "list_statements", "parse_statement", "parse_pending", "PasswordNeeded"]
+__all__ = ["add_statement", "list_statements", "parse_statement", "parse_pending", "statement_layout",
+           "PasswordNeeded"]
 
 
 def _sha256(path):
@@ -108,12 +110,34 @@ def _mark(conn, sid, status, detail):
                  (status, detail, ledger._now(conn), sid))
 
 
-def parse_statement(conn, cfg, statement_id, actor, extractor=extract_pages, secret_resolver=resolve_secret):
+def _statement(conn, statement_id):
     st = conn.execute(
         "SELECT s.statement_id, s.account_id, s.file_path, a.bank_id FROM statements s "
         "JOIN bank_accounts a USING (account_id) WHERE s.statement_id=?", (statement_id,)).fetchone()
     if st is None:
         raise ledger.LedgerError(f"unknown statement {statement_id}")
+    return st
+
+
+def statement_layout(conn, cfg, statement_id, extractor=extract_pages, secret_resolver=resolve_secret):
+    """The statement's tables and first lines with names and numbers masked (docs/adding-a-bank.md)."""
+    st = _statement(conn, statement_id)
+    try:
+        profile = load_profile(st["bank_id"], extra_dirs=[os.path.join(cfg.home, "banks")])
+    except KeyError:
+        profile = None
+    try:
+        if profile is None:
+            pages = extractor(st["file_path"], password=None)
+        else:
+            pages = _read(st["file_path"], cfg, profile, extractor, secret_resolver)
+    except (ParseError, PasswordNeeded) as e:
+        return {"statement_id": statement_id, "error": str(e)}
+    return {"statement_id": statement_id, "bank_id": st["bank_id"], **masked_layout(pages)}
+
+
+def parse_statement(conn, cfg, statement_id, actor, extractor=extract_pages, secret_resolver=resolve_secret):
+    st = _statement(conn, statement_id)
     result = {"statement_id": statement_id, "inserted": 0, "skipped": 0, "detail": None}
     try:
         profile = load_profile(st["bank_id"], extra_dirs=[os.path.join(cfg.home, "banks")])

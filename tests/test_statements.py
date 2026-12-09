@@ -137,6 +137,32 @@ class ParseStatement(StoreCase):
         self.assertEqual([r["status"] for r in results], ["parsed"])
 
 
+class Layout(StoreCase):
+    def test_layout_is_masked_and_uses_the_password(self):
+        def extractor(path, password=None):
+            if password is None:
+                raise statements.PasswordNeeded("encrypted")
+            return axis_pages(ROWS_P1, ROWS_P2)
+
+        sid = self.add()["statement_id"]
+        out = statements.statement_layout(self.conn, self.cfg, sid, extractor=extractor,
+                                          secret_resolver=lambda ref: "pw")
+        self.assertEqual(out["pages"][0]["tables"][1]["sample"][1][0], "Date")
+        self.assertNotIn("Tea Stall", json.dumps(out))
+        self.assertNotIn("412345678901", json.dumps(out))
+
+    def test_layout_reports_missing_password_without_crashing(self):
+        def extractor(path, password=None):
+            raise statements.PasswordNeeded("encrypted")
+
+        def resolver(ref):
+            raise config.SecretNotFound("hearthledger-axis-pdf")
+
+        sid = self.add()["statement_id"]
+        out = statements.statement_layout(self.conn, self.cfg, sid, extractor=extractor, secret_resolver=resolver)
+        self.assertIn("hearthledger-axis-pdf", out["error"])
+
+
 @unittest.skipUnless(__import__("importlib").util.find_spec("pdfplumber"), "pdf extra not installed")
 class RealPdfEndToEnd(StoreCase):
     def test_generated_pdf_parses(self):

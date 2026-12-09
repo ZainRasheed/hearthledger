@@ -426,7 +426,7 @@ stateDiagram-v2
 | `source add`, `source list` | Onboarder | statement sources |
 | `ingest FILE --account A` | Blacksmith | insert parsed rows (JSON) with dedupe; all-or-nothing |
 | `fetch [--account] [--since]` | Postman | download new statements → `statements` (Phase 4) |
-| `statement add FILE --account A [--source] [--msgid]`, `statement list [--status]` | Postman, Blacksmith | private statement store (§3.1); listing never shows file paths |
+| `statement add FILE --account A [--source] [--msgid]`, `statement list [--status]`, `statement layout S` | Postman, Blacksmith | private statement store (§3.1); listing never shows file paths; layout masks names and numbers |
 | `parse [--statement S] [--retry]` | Blacksmith | parse received statements → `transactions` (§3) |
 | `link [--days 60]` | Blacksmith | transfer linking (§5) |
 | `pending --limit N` | Summarizer | untagged / unsummarised rows, with history hints |
@@ -451,7 +451,9 @@ A gate script runs one CLI command, records a `stage_runs` row, and prints a fin
 {"wakeAgent": true, "context": {"stage": "parse", "statement_id": "st_9f2", "problem": "unbalanced", "diff_minor": 4000}}
 ```
 
-Gate scripts live in hearthledger-agents under `scripts/` and are installed to `~/.hermes/scripts/`.
+Gate scripts live in hearthledger-agents under `profiles/<agent>/scripts/` and are installed into that
+profile's own `scripts/` folder by `hermes profile install` (each profile has its own `HERMES_HOME`).
+Recording `stage_runs` from the gates arrives with the Steward (Phase 7).
 
 **Stage rating (1–5)**, computed by the Steward after each run:
 

@@ -62,6 +62,8 @@ def _parser():
     s.add_argument("file"); s.add_argument("--account", required=True)
     s.add_argument("--source"); s.add_argument("--msgid")
     s = stm.add_parser("list"); s.add_argument("--status")
+    s = stm.add_parser("layout", help="table structure with names and numbers masked")
+    s.add_argument("statement")
 
     pa = sub.add_parser("parse", help="parse received statements into the ledger")
     pa.add_argument("--statement"); pa.add_argument("--retry", action="store_true",
@@ -152,6 +154,11 @@ def _dispatch(args, cfg, conn):
                                         source_id=args.source, email_msgid=args.msgid)
     if c == "statement" and a == "list":
         return {"statements": statements.list_statements(conn, status=args.status)}
+    if c == "statement" and a == "layout":
+        out = statements.statement_layout(conn, cfg, args.statement)
+        if "error" in out:
+            raise ledger.LedgerError(out["error"])
+        return out
     if c == "parse":
         if args.statement:
             results = [statements.parse_statement(conn, cfg, args.statement, actor=act)]
