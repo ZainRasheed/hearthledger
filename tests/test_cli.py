@@ -159,3 +159,31 @@ class Flow(CliCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StatementCommands(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.ok("init")
+        asha = self.ok("user", "add", "Asha Test")["user_id"]
+        self.acc = self.ok("account", "add", "--user", asha, "--bank", "axis", "--last4", "0001")["account_id"]
+
+    def _file(self, body=b"%PDF-1.4 not really"):
+        path = os.path.join(self.tmp, "in.pdf")
+        pathlib.Path(path).write_bytes(body)
+        return path
+
+    def test_statement_add_and_list(self):
+        sid = self.ok("statement", "add", self._file(), "--account", self.acc)["statement_id"]
+        listed = self.ok("statement", "list")["statements"]
+        self.assertEqual([(s["statement_id"], s["status"]) for s in listed], [(sid, "received")])
+        self.assertNotIn("file_path", listed[0])  # paths stay out of agent-visible output
+
+    def test_parse_failure_needs_attention(self):
+        self.ok("statement", "add", self._file(), "--account", self.acc)
+        code, data = self.run_cli("parse")
+        self.assertEqual(code, 2, data)
+        self.assertEqual(data["failed"], 1)
+
+    def test_parse_with_nothing_to_do_is_ok(self):
+        self.assertEqual(self.ok("parse")["results"], [])

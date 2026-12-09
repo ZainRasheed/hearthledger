@@ -27,6 +27,17 @@ def _now(conn):
 
 @contextmanager
 def transaction(conn):
+    """BEGIN/COMMIT, or a SAVEPOINT when already inside a transaction (so callers can nest)."""
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT nested")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK TO nested")
+            conn.execute("RELEASE nested")
+            raise
+        conn.execute("RELEASE nested")
+        return
     conn.execute("BEGIN")
     try:
         yield conn
@@ -162,6 +173,7 @@ def _normalise_row(r):
         "narration": (r.get("narration") or "").strip(),
         "reference": (r.get("reference") or None),
         "channel": r.get("channel"),
+        "counterparty_id": r.get("counterparty_id"),
     }
 
 
@@ -176,10 +188,11 @@ def ingest_rows(conn, account_id, rows, actor, statement_id=None):
                                   n["narration"], n["reference"], n.get("ordinal"))
             cur = conn.execute(
                 "INSERT INTO transactions (account_id, statement_id, tx_date, value_date, amount_minor, "
-                "balance_minor, channel, reference, narration_raw, dedupe_key, updated_by) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING",
+                "balance_minor, channel, reference, narration_raw, counterparty_id, dedupe_key, updated_by) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING",
                 (account_id, statement_id, n["tx_date"], n["value_date"], n["amount_minor"],
-                 n["balance_minor"], n["channel"], n["reference"], n["narration"], key, actor))
+                 n["balance_minor"], n["channel"], n["reference"], n["narration"], n["counterparty_id"],
+                 key, actor))
             inserted += cur.rowcount
     return {"inserted": inserted, "skipped": len(norm) - inserted}
 

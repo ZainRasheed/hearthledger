@@ -1,0 +1,60 @@
+# Narration patterns by payment rail. Formats follow the rail more than the bank, so these are
+# shared by every bank profile. First match wins. Add a rule here instead of writing code.
+# Groups: ref = transaction reference (UTR/RRN), name = counterparty, sub = sub-type.
+
+[[rule]]
+channel = "upi"
+pattern = '^UPI/(?P<sub>P2M|P2A)/(?P<ref>\d{6,})/(?P<name>[^/]*)'
+kinds = { P2M = "merchant", P2A = "person" }
+
+[[rule]]
+channel = "upi"
+pattern = '^UPI/(?P<ref>\d{6,})/(?P<name>[^/]*)'
+
+# Older Axis format (until early 2026): "UPI TRANSFER TO <name> (<ref>)", "UPI TO <id> : <name> (<ref>)"
+[[rule]]
+channel = "upi"
+pattern = '^UPI TRANSFER (?:TO|FROM) (?P<name>.+?) \((?P<ref>\d{6,})\)'
+kinds = { default = "person" }
+
+[[rule]]
+channel = "upi"
+pattern = '^UPI TO [^:]+? : (?P<name>.+?) \((?P<ref>\d{6,})\)'
+
+[[rule]]
+channel = "neft"
+pattern = '^NEFT TRANSFER (?:FROM|TO) (?P<name>.+?) (?P<ref>[A-Z0-9]*\d[A-Z0-9]{6,})'
+
+[[rule]]
+channel = "imps"
+pattern = '^(?:MMT/)?IMPS/(?:P2A/)?(?P<ref>\d{6,})/(?P<name>[^/]*)'
+kinds = { default = "person" }
+
+[[rule]]
+channel = "neft"
+pattern = '^NEFT[/-](?P<ref>[A-Z0-9]+)[/-](?P<name>[^/-]*)'
+
+[[rule]]
+channel = "rtgs"
+pattern = '^RTGS[/-](?P<ref>[A-Z0-9]+)[/-](?P<name>[^/-]*)'
+
+[[rule]]
+channel = "ach"
+pattern = '^N?ACH[-/](?:DR|CR)[-/](?P<name>[^-/]+)'
+kinds = { default = "merchant" }
+
+[[rule]]
+channel = "atm"
+pattern = '^(?:ATM|ATW|NWD|CASH WDL)'
+
+[[rule]]
+channel = "card"
+pattern = '^(?:POS|ECOM|VPS|IPS|CARD)\b'
+
+[[rule]]
+channel = "interest"
+pattern = 'INT\.?\s*PD|:INT\.'
+
+[[rule]]
+channel = "charge"
+pattern = 'CHRG|CHARGE|\bGST\b|SMS ALERT'
