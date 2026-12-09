@@ -1,0 +1,448 @@
+# Low-level design
+
+Status: draft for review (Phase 1). Read with [HLD](hld.md). Names here are the contract for
+Phases 2–7; changes to them go through a PR that updates this file.
+
+## 1. Locations and config
+
+| Path | Contents | In git? |
+|---|---|---|
+| `~/.hearthledger/ledger.db` | SQLite database | never |
+| `~/.hearthledger/statements/<bank>/<account_id>/<yyyy-mm>/<sha256>.pdf` | downloaded statements, named by hash | never |
+| `~/.hearthledger/config.local.yaml` | mailbox host/user, keychain service names, schedule | never |
+| `config.example.yaml` (repo) | the same file with placeholder values | yes |
+
+```yaml
+# config.example.yaml
+mailbox:
+  host: imap.gmail.com
+  user: you@example.com
+  password_ref: keychain:hearthledger-mailbox     # service name, never the value
+banks:
+  axis:
+    pdf_password_ref: keychain:hearthledger-axis-pdf
+schedule:
+  daily_at: "09:00"
+summarizer:
+  batch_size: 25
+  ask_below_confidence: 0.6
+```
+
+A `keychain:<service>` ref is resolved at use time with `security find-generic-password -s <service> -w`.
+Resolved values are never logged, printed, written to the database or passed to a model.
+
+## 2. Schema (SQLite, v1)
+
+Conventions: ISO 8601 dates (`YYYY-MM-DD`), money as integer **paise** (`amount_minor`), signed
+(credit +, debit −), UTC timestamps, `actor` = agent profile name or `user:<user_id>`.
+
+```mermaid
+erDiagram
+    users ||--o{ bank_accounts : owns
+    banks ||--o{ bank_accounts : holds
+    users ||--o{ group_members : joins
+    groups ||--o{ group_members : has
+    groups ||--o{ group_accounts : includes
+    bank_accounts ||--o{ group_accounts : "shared into"
+    bank_accounts ||--o{ statement_sources : "arrives via"
+    bank_accounts ||--o{ statements : has
+    statements ||--o{ transactions : contains
+    bank_accounts ||--o{ transactions : has
+    counterparties ||--o{ transactions : "paid / paid by"
+    transactions ||--o{ transaction_tags : tagged
+    tags ||--o{ transaction_tags : labels
+    transactions ||--o{ transfer_links : "out side"
+    transactions ||--o{ transfer_links : "in side"
+    transactions ||--o{ assumptions : about
+    transactions ||--o{ questions : about
+    runs ||--o{ stage_runs : has
+```
+
+```sql
+CREATE TABLE users (
+  user_id      TEXT PRIMARY KEY,            -- short slug, e.g. 'u_ab12'
+  display_name TEXT NOT NULL,
+  whatsapp_ref TEXT,                         -- keychain ref or Hermes contact id, never a raw number
+  created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+CREATE TABLE banks (
+  bank_id TEXT PRIMARY KEY,                  -- 'axis', 'hdfc', ...
+  name    TEXT NOT NULL
+);
+
+CREATE TABLE bank_accounts (
+  account_id   TEXT PRIMARY KEY,             -- 'acc_<random>'; never derived from a name or number
+  user_id      TEXT NOT NULL REFERENCES users,
+  bank_id      TEXT NOT NULL REFERENCES banks,
+  last4        TEXT NOT NULL CHECK (length(last4) = 4),   -- masked; full number never stored
+  label        TEXT,                          -- 'Salary', 'Joint'
+  kind         TEXT NOT NULL DEFAULT 'savings', -- savings | current | credit_card
+  active       INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (user_id, bank_id, last4)
+);
+
+CREATE TABLE groups (
+  group_id   TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  whatsapp_group_ref TEXT,                    -- Hermes chat id of the group, if any
+  created_by TEXT NOT NULL REFERENCES users,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+CREATE TABLE group_members (
+  group_id  TEXT NOT NULL REFERENCES groups,
+  user_id   TEXT NOT NULL REFERENCES users,
+  role      TEXT NOT NULL DEFAULT 'member',   -- owner | member
+  joined_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  PRIMARY KEY (group_id, user_id)
+);
+
+-- U3: which of a member's accounts are visible in the group
+CREATE TABLE group_accounts (
+  group_id   TEXT NOT NULL,
+  account_id TEXT NOT NULL REFERENCES bank_accounts,
+  shared_by  TEXT NOT NULL,
+  shared_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  PRIMARY KEY (group_id, account_id),
+  FOREIGN KEY (group_id, shared_by) REFERENCES group_members (group_id, user_id)
+);
+
+CREATE TABLE statement_sources (
+  source_id   TEXT PRIMARY KEY,
+  account_id  TEXT NOT NULL REFERENCES bank_accounts,
+  method      TEXT NOT NULL,                  -- email_subscription | sms_request | manual_request
+  sender      TEXT,                           -- e.g. bank statement sender address
+  subject_re  TEXT,
+  cadence     TEXT,                           -- monthly | weekly | on_demand
+  last_seen_at TEXT
+);
+
+CREATE TABLE statements (
+  statement_id TEXT PRIMARY KEY,
+  account_id   TEXT NOT NULL REFERENCES bank_accounts,
+  source_id    TEXT REFERENCES statement_sources,
+  email_msgid  TEXT,                          -- RFC 822 Message-ID (stable, unlike IMAP UIDs)
+  file_sha256  TEXT NOT NULL UNIQUE,
+  file_path    TEXT NOT NULL,
+  period_from  TEXT,
+  period_to    TEXT,
+  opening_minor INTEGER,
+  closing_minor INTEGER,
+  status       TEXT NOT NULL DEFAULT 'received', -- see §6
+  status_detail TEXT,
+  received_at  TEXT NOT NULL,
+  parsed_at    TEXT
+);
+
+CREATE TABLE counterparties (
+  counterparty_id TEXT PRIMARY KEY,
+  kind     TEXT NOT NULL DEFAULT 'unknown',   -- merchant | person | own_account | app_user | bank | unknown
+  name     TEXT NOT NULL,                     -- normalised display name
+  upi_handle_hash TEXT,                       -- sha256 of the handle, for matching without storing it in clear
+  user_id  TEXT REFERENCES users,             -- set when kind in (own_account, app_user)
+  account_id TEXT REFERENCES bank_accounts    -- set when it is a known ledger account
+);
+
+CREATE TABLE transactions (
+  tx_id         INTEGER PRIMARY KEY,
+  account_id    TEXT NOT NULL REFERENCES bank_accounts,
+  statement_id  TEXT REFERENCES statements,
+  tx_date       TEXT NOT NULL,
+  value_date    TEXT,
+  amount_minor  INTEGER NOT NULL,             -- signed paise
+  balance_minor INTEGER,
+  channel       TEXT,                         -- upi | neft | imps | rtgs | card | atm | cheque | charge | interest | other
+  reference     TEXT,                         -- UTR / RRN / cheque no
+  narration_raw TEXT NOT NULL,
+  counterparty_id TEXT REFERENCES counterparties,
+  summary       TEXT,                         -- ≤ 8 words
+  description   TEXT,                         -- longer, optional
+  state         TEXT NOT NULL DEFAULT 'new',  -- see §6
+  dedupe_key    TEXT NOT NULL UNIQUE,
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  updated_by    TEXT,
+  updated_at    TEXT
+);
+CREATE INDEX tx_account_date ON transactions (account_id, tx_date);
+CREATE INDEX tx_amount_date  ON transactions (abs(amount_minor), tx_date);
+CREATE INDEX tx_reference    ON transactions (reference);
+
+CREATE TABLE tags (
+  tag   TEXT PRIMARY KEY,                     -- 'groceries', 'transfer:self'
+  kind  TEXT NOT NULL DEFAULT 'category',     -- category | system
+  label TEXT
+);
+
+CREATE TABLE transaction_tags (
+  tx_id      INTEGER NOT NULL REFERENCES transactions,
+  tag        TEXT NOT NULL REFERENCES tags,
+  source     TEXT NOT NULL,                   -- rule | history | model | user | linker
+  confidence REAL NOT NULL DEFAULT 1.0,
+  actor      TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+  PRIMARY KEY (tx_id, tag)
+);
+
+CREATE TABLE transfer_links (
+  link_id     INTEGER PRIMARY KEY,
+  kind        TEXT NOT NULL,                  -- self_transfer | user_to_user | on_behalf
+  out_tx_id   INTEGER REFERENCES transactions,  -- money leaving (debit)
+  in_tx_id    INTEGER REFERENCES transactions,  -- money arriving (credit); NULL if other side unknown
+  paid_tx_id  INTEGER REFERENCES transactions,  -- on_behalf only: the original payment to the merchant
+  share_minor INTEGER,                        -- on_behalf only: part of paid_tx borne by the repayer
+  confidence  REAL NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'proposed', -- proposed | confirmed | rejected
+  actor       TEXT NOT NULL,
+  evidence    TEXT,                           -- JSON: which rules matched
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+CREATE TABLE assumptions (
+  assumption_id INTEGER PRIMARY KEY,
+  tx_id      INTEGER NOT NULL REFERENCES transactions,
+  field      TEXT NOT NULL,                   -- tag | summary | counterparty | link
+  value      TEXT NOT NULL,
+  reason     TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  actor      TEXT NOT NULL,
+  outcome    TEXT,                            -- kept | corrected (filled after user review)
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+CREATE TABLE questions (
+  question_id INTEGER PRIMARY KEY,
+  tx_id     INTEGER NOT NULL REFERENCES transactions,
+  user_id   TEXT NOT NULL REFERENCES users,   -- who is asked
+  channel   TEXT NOT NULL DEFAULT 'whatsapp',
+  batch_id  TEXT NOT NULL,                    -- one message = one batch
+  asked_at  TEXT NOT NULL,
+  answer    TEXT,
+  answered_at TEXT
+);
+
+CREATE TABLE runs (
+  run_id     TEXT PRIMARY KEY,
+  trigger    TEXT NOT NULL,                   -- cron | manual
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  status     TEXT NOT NULL DEFAULT 'running'  -- running | ok | partial | failed
+);
+
+CREATE TABLE stage_runs (
+  stage_run_id INTEGER PRIMARY KEY,
+  run_id     TEXT NOT NULL REFERENCES runs,
+  stage      TEXT NOT NULL,                   -- onboard | fetch | parse | tag | monitor
+  agent      TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  status     TEXT NOT NULL,                   -- ok | skipped | needs_attention | failed
+  items_in   INTEGER, items_out INTEGER,
+  model_calls INTEGER DEFAULT 0, model_seconds REAL DEFAULT 0,
+  tokens_in  INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0,
+  error      TEXT,
+  rating     INTEGER,                         -- 1..5, set by Steward (§8)
+  rating_reasons TEXT                         -- JSON
+);
+
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+```
+
+Migrations: numbered SQL files `src/hearthledger/db/migrations/NNNN_name.sql`, applied in order
+inside a transaction; `schema_version` holds the last applied number.
+
+## 3. Bank plugins
+
+Each bank is a module `src/hearthledger/banks/<bank_id>.py` exposing:
+
+```python
+class BankPlugin(Protocol):
+    bank_id: str
+    email_rules: list[EmailRule]          # sender, subject regex, attachment glob
+
+    def detect(self, first_page_text: str) -> bool: ...
+    def parse(self, pdf: PdfDocument) -> ParsedStatement: ...
+
+@dataclass
+class ParsedStatement:
+    period_from: date | None
+    period_to: date | None
+    opening_minor: int | None
+    closing_minor: int | None
+    account_last4: str | None             # used to route to the right account, then discarded
+    rows: list[ParsedRow]
+
+@dataclass
+class ParsedRow:
+    tx_date: date
+    value_date: date | None
+    amount_minor: int                     # signed
+    balance_minor: int | None
+    narration_raw: str
+    reference: str | None
+    channel: str | None
+    counterparty_hint: str | None         # name parsed from narration
+    upi_handle: str | None                # hashed before storage
+```
+
+Narration parsing (channel, reference, counterparty, UPI handle) is shared per payment rail
+(`src/hearthledger/rails/upi.py`, `neft.py`, ...), since narration formats follow the rail more than the
+bank.
+
+## 4. Dedupe
+
+```
+dedupe_key = sha256(account_id | tx_date | amount_minor | balance_minor | norm(narration_raw) | reference)
+norm = lowercase, collapse whitespace, strip punctuation
+```
+
+- `balance_minor` separates two identical same-day payments (two ₹40 teas), because the running
+  balance differs.
+- If a statement has no balance column, `balance_minor` is replaced by the row's ordinal among
+  identical rows on that date in that statement. This is stable across overlapping statements only if
+  both contain the whole day; the validator (§6) flags partial-day overlaps.
+- Insert is `INSERT ... ON CONFLICT(dedupe_key) DO NOTHING`; the count of skipped rows is reported.
+- The statement file itself is deduped by `file_sha256` before parsing.
+
+## 5. Transfer linking
+
+Runs after each ingest, over rows from the last 60 days.
+
+### 5.1 Candidate pairs
+A debit `o` and a credit `i` form a candidate when:
+- `-o.amount_minor == i.amount_minor`
+- `|o.tx_date − i.tx_date| ≤ 2 days`
+- both accounts are in the ledger
+
+### 5.2 Score
+| Evidence | Points |
+|---|---|
+| Same `reference` (UTR/RRN) on both sides | +0.6 |
+| Same day | +0.2 |
+| Narration of one side names the other account's last4 or owner | +0.2 |
+| Channel is a transfer rail (UPI, NEFT, IMPS, RTGS) on both | +0.1 |
+| Exactly one candidate on each side | +0.1 |
+
+`confidence = min(1, sum)`. ≥ 0.8 → `status=confirmed`, actor `linker`. 0.5–0.8 → `proposed`, goes to
+the Summarizer's questions. < 0.5 → dropped.
+
+### 5.3 Kind
+| Out account owner | In account owner | kind |
+|---|---|---|
+| same user | same user | `self_transfer` |
+| user A | user B | `user_to_user` |
+
+A transfer to a known user whose account is **not** in the ledger (only one side visible) is stored with
+`in_tx_id = NULL` and `kind=user_to_user`, matched through `counterparties.user_id`.
+
+System tags `transfer:self` and `transfer:user` are added to both sides so they can be filtered like any
+tag. Linked rows are excluded from spend and income totals.
+
+### 5.4 On-behalf payments
+Example: user 1 pays shop A ₹1,200 (`p`); two days later user 2 sends user 1 ₹1,200 (`o` → `i`).
+
+1. The pair `o → i` is linked as `user_to_user`.
+2. The Summarizer proposes an `on_behalf` link when a `user_to_user` credit to user 1 follows (≤ 30 days)
+   a merchant debit by user 1 whose amount is ≥ the transfer. Narration words like "split", "share",
+   "for dinner" raise confidence.
+3. **Never auto-confirmed.** The Summarizer asks: "Was user 2's ₹1,200 on 12 Nov for Shop A
+   (₹1,200, 10 Nov)?" A yes creates the link with `paid_tx_id = p`, `share_minor = 1200_00`.
+4. Partial repayment (Q2): `share_minor` = transfer amount by default; the user may answer with another
+   amount.
+
+Effective spend (view `v_effective_spend`):
+- user 1 bears `p.amount − share_minor`;
+- user 2 bears `share_minor`, under p's tag and merchant;
+- the transfer `o/i` counts as neither spend nor income.
+
+## 6. State machines
+
+```mermaid
+stateDiagram-v2
+    [*] --> requested : Onboarder asks bank
+    requested --> received : Postman downloads
+    [*] --> received : arrived without a request
+    received --> parsed : Blacksmith ok, balanced
+    received --> parse_failed : 0 rows / unknown layout
+    received --> unbalanced : opening + Σ ≠ closing
+    parse_failed --> received : parser fixed, retry
+    unbalanced --> received : parser fixed, retry
+    parsed --> tagged : all rows tagged
+    tagged --> confirmed : no open questions
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> new
+    new --> assumed : Summarizer tags with confidence ≥ threshold
+    new --> asked : low confidence or no history
+    assumed --> asked : user flags it
+    asked --> confirmed : user answers
+    assumed --> confirmed : period closed with no correction
+```
+
+## 7. CLI contract
+
+`hearthledger <command> [--json]`. With `--json`, stdout is one JSON object. Exit codes: `0` ok,
+`2` needs attention (an agent should wake), `1` error.
+
+| Command | Used by | Does |
+|---|---|---|
+| `init`, `migrate` | setup | create / upgrade the database |
+| `user add`, `account add`, `group create`, `group join`, `group share`, `group unshare` | Onboarder | U1–U6 |
+| `source add`, `source list` | Onboarder | statement sources |
+| `fetch [--account] [--since]` | Postman | download new statements → `statements` |
+| `parse [--statement]` | Blacksmith | parse received statements → `transactions` |
+| `link [--days 60]` | Blacksmith | transfer linking (§5) |
+| `pending --limit N` | Summarizer | untagged / unsummarised rows, with history hints |
+| `apply --file batch.json` | Summarizer | tags, summaries, assumptions in one transaction |
+| `ask record`, `ask answer` | Summarizer | questions table |
+| `health` | Steward | stuck statements, failed stages, overdue sources |
+| `run start`, `run stage`, `run finish`, `run rate` | Steward, gates | runs and stage_runs |
+| `stats [--group] [--period]` | anyone | totals by tag, effective spend |
+
+Every write command takes `--actor` (default: the Hermes profile name from the environment).
+
+## 8. Gate scripts and ratings
+
+A gate script runs one CLI command, records a `stage_runs` row, and prints a final JSON line:
+
+```json
+{"wakeAgent": false}
+{"wakeAgent": true, "context": {"stage": "parse", "statement_id": "st_9f2", "problem": "unbalanced", "diff_minor": 4000}}
+```
+
+Gate scripts live in hearthledger-agents under `scripts/` and are installed to `~/.hermes/scripts/`.
+
+**Stage rating (1–5)**, computed by the Steward after each run:
+
+| Signal | Effect |
+|---|---|
+| status `failed` | rating 1 |
+| status `needs_attention` | max 3 |
+| duration > 2× the 14-day median | −1 |
+| Summarizer: share of rows asked > 30% | −1 |
+| Summarizer: share of assumptions later corrected > 20% (rolling) | −1 |
+| Blacksmith: any duplicate rows found by the nightly integrity check | −2 |
+
+Ratings and reasons are stored on `stage_runs`. `hearthledger stats --runs` shows trends.
+
+## 9. Errors and recovery
+
+| Failure | Detected by | Result |
+|---|---|---|
+| Mailbox auth fails | Postman gate | wake Postman → tells the user the exact fix; run stops |
+| Expected monthly statement missing (cadence + 5 days) | Steward `health` | one-line reminder to the user |
+| PDF password wrong | Blacksmith gate | statement `parse_failed`, wake Blacksmith |
+| Unknown layout / 0 rows / unbalanced | Blacksmith gate | wake Blacksmith → fixes plugin on a branch + PR, retries after merge |
+| Model unreachable / timeout | Hermes | card stays `ready`; Steward reports after 2 failures |
+| WhatsApp disconnected | Summarizer | questions stay unsent; Steward reports |
+
+## 10. Testing
+
+- Unit tests per module, with **synthetic** statements generated by `tests/fixtures/make_statement.py`
+  (fake names, fake account numbers that fail the gitleaks rules' context, e.g. `XXXX1234`).
+- Golden tests per bank plugin: synthetic PDF → expected `ParsedStatement` JSON.
+- Linker tests: self transfer, user-to-user, one-sided, on-behalf full and partial, ambiguous pairs.
+- Dedupe tests: overlapping statements, identical same-day rows, re-ingest.
+- CI runs tests and the secret scan on every PR.
