@@ -6,6 +6,9 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = []          # the ledger core is standard library only
 
+[project.optional-dependencies]
+pdf = ["pdfplumber==0.11.10"]   # exact versions of it and its dependencies: requirements-pdf.txt
+
 [project.scripts]
 hearthledger = "hearthledger.cli:main"
 
@@ -17,4 +20,4 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-hearthledger = ["db/migrations/*.sql"]
+hearthledger = ["db/migrations/*.sql", "rails.toml", "banks/*.toml"]

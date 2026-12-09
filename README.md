@@ -24,12 +24,15 @@ The work is done by five local AI agents running on Hermes Agent with a local mo
 |---|---|---|
 | 0 | Repos and leak guardrails | done |
 | 1 | Requirements, data flow diagram, HLD, LLD ([docs](docs/)) | done |
-| 2 | Ledger core: schema, CLI, tests | in review |
-| 3–7 | One agent per phase | planned |
+| 2 | Ledger core: schema, CLI, tests | done |
+| 3 | Blacksmith: statement store, profile-driven parser, balance checks | in review |
+| 4–7 | Postman, Summarizer, Onboarder, Steward | planned |
 
 ## Development
 
-The ledger core uses only the Python standard library (Python 3.11 or newer).
+The ledger core uses only the Python standard library (Python 3.11 or newer). Reading PDF
+statements needs the optional, pinned `pdf` extra: `pip install -r requirements-pdf.txt`.
+New banks need a profile file, not code: see [docs/adding-a-bank.md](docs/adding-a-bank.md).
 
 ```bash
 git config core.hooksPath scripts/hooks              # leak check on every commit

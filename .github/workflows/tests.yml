@@ -8,7 +8,9 @@ permissions:
   contents: read
 
 jobs:
-  unittest:
+  core:
+    # Standard library only: proves the ledger core has no third-party dependency.
+    # PDF tests are skipped here.
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -18,6 +20,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Run tests (warnings are errors)
+        env:
+          PYTHONPATH: src
+        run: python -W error -m unittest discover -s tests -t . -v
+
+  pdf:
+    # Same tests with the pinned PDF reader installed, on the Python the agents use.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install pinned PDF reader
+        run: python -m pip install --only-binary=:all: -r requirements-pdf.txt
       - name: Run tests (warnings are errors)
         env:
           PYTHONPATH: src

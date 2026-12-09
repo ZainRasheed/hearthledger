@@ -1,0 +1,31 @@
+# Axis Bank savings/current account statement (PDF, password-protected).
+# Layout learned from real statements (2026): one transaction table per page, header repeated,
+# "Opening Balance" row first, "Closing Balance" row last, interest summary table after it.
+bank_id = "axis"
+name = "Axis Bank"
+password_ref = "keychain:hearthledger-axis-pdf"   # override in config.local.toml [banks.axis]
+
+[detect]
+any_text = ["axis bank"]
+
+[period]
+regex = 'period from (?P<from>\d{2}-\d{2}-\d{4}) to (?P<to>\d{2}-\d{2}-\d{4})'
+
+[account]
+# Printed account number; only its last 4 characters are used, to check the statement belongs to
+# the account it was added under.
+regex = 'statement for account no\.?\s*(?P<number>[0-9Xx*]+)'
+
+[table]
+amount_style = "split"
+opening_row = '^opening balance'
+closing_row = '^closing balance'
+skip_rows = ['^total\b', '^scheme ']
+
+[table.columns]
+date = ["date", "tran date", "txn date"]
+narration = ["transaction details", "particulars", "narration"]
+reference = ["chq no", "cheque no"]
+debit = ["withdrawal", "withdrawals", "debit"]
+credit = ["deposits", "deposit", "credit"]
+balance = ["balance"]

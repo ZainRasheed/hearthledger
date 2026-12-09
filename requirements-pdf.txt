@@ -1,0 +1,10 @@
+# Exact versions for the optional PDF reader (pip install -r requirements-pdf.txt).
+# Same versions Hermes' documents environment uses on this machine; bump together, deliberately.
+pdfplumber==0.11.10
+pdfminer.six==20260107
+pypdfium2==5.14.0
+pillow==13.0.0
+cryptography==50.0.2
+cffi==2.1.1
+charset-normalizer==3.5.2
+pycparser==3.12

@@ -240,43 +240,94 @@ CREATE TABLE schema_version (version INTEGER NOT NULL);
 Migrations: numbered SQL files `src/hearthledger/db/migrations/NNNN_name.sql`, applied in order
 inside a transaction; `schema_version` holds the last applied number.
 
-## 3. Bank plugins
+## 3. Bank profiles (data, not code)
 
-Each bank is a module `src/hearthledger/banks/<bank_id>.py` exposing:
+A bank is described by a TOML **profile**, not a Python module. One generic parser
+(`statement_parser.py`) reads every bank's statement using its profile, so adding a bank means adding
+one file. See [adding-a-bank.md](adding-a-bank.md).
 
-```python
-class BankPlugin(Protocol):
-    bank_id: str
-    email_rules: list[EmailRule]          # sender, subject regex, attachment glob
+Profiles are looked up in `~/.hearthledger/banks/<bank_id>.toml` first (to try a new bank locally),
+then in the package (`src/hearthledger/banks/<bank_id>.toml`, committed once it works).
 
-    def detect(self, first_page_text: str) -> bool: ...
-    def parse(self, pdf: PdfDocument) -> ParsedStatement: ...
+```toml
+bank_id = "axis"
+name = "Axis Bank"
+password_ref = "keychain:hearthledger-axis-pdf"   # config [banks.axis] pdf_password_ref overrides
 
-@dataclass
-class ParsedStatement:
-    period_from: date | None
-    period_to: date | None
-    opening_minor: int | None
-    closing_minor: int | None
-    account_last4: str | None             # used to route to the right account, then discarded
-    rows: list[ParsedRow]
+[detect]
+any_text = ["axis bank"]                 # the statement must contain one of these
 
-@dataclass
-class ParsedRow:
-    tx_date: date
-    value_date: date | None
-    amount_minor: int                     # signed
-    balance_minor: int | None
-    narration_raw: str
-    reference: str | None
-    channel: str | None
-    counterparty_hint: str | None         # name parsed from narration
-    upi_handle: str | None                # hashed before storage
+[period]
+regex = 'period from (?P<from>\S+) to (?P<to>\S+)'
+
+[table]
+amount_style = "split"                   # "split": debit + credit columns; "signed": amount (+ drcr)
+opening_row = '^opening balance'
+closing_row = '^closing balance'
+skip_rows = ['^total\b']
+
+[table.columns]                          # header names, matched case- and punctuation-insensitively
+date = ["date", "tran date"]
+narration = ["transaction details", "particulars"]
+reference = ["chq no"]                   # optional
+debit = ["withdrawal"]
+credit = ["deposits"]
+balance = ["balance"]
+# signed style instead: amount = [...], drcr = [...]
 ```
 
-Narration parsing (channel, reference, counterparty, UPI handle) is shared per payment rail
-(`src/hearthledger/rails/upi.py`, `neft.py`, ...), since narration formats follow the rail more than the
-bank.
+**How the generic parser reads a statement**
+
+1. `pdf.py` turns the PDF into pages of text and tables. It is the only module that needs the optional
+   `pdf` extra. An encrypted PDF is retried once with the password from the keychain entry the profile
+   or config names.
+2. A row whose cells match the profile's column names is the **header**. It may repeat on every page.
+   A later table without a header continues the transaction table only if it has the same width.
+3. Rows before the header are ignored. The opening/closing balance rows are found by regex. Everything
+   after the closing row (interest summaries, legends) is ignored.
+4. A row without a valid date and without an amount is a wrapped line: its narration is appended to the
+   previous row.
+5. Narration is split into channel, reference and counterparty by the shared **rail rules** in
+   `src/hearthledger/rails.toml` (UPI, IMPS, NEFT, RTGS, ACH, ATM, card, interest, charges). Narration
+   formats follow the payment rail more than the bank, so most new banks need no new rule.
+6. **Checks.** The running balance starts from the statement's opening balance and carries across
+   rows that print no balance; every printed balance must match it, and opening plus all rows must
+   equal the closing balance. A profile that names an opening/closing row must find it. A dated
+   table after the header that isn't a continuation (different width, no header) fails the
+   statement rather than being skipped. Any mismatch marks the statement `unbalanced` or
+   `parse_failed`; nothing is ingested from a statement that fails.
+7. **Account check.** If the profile has `[account] regex`, the printed account number's last 4
+   characters must equal the account's `last4`, so a statement added under the wrong account fails.
+8. **Messages** in `status_detail` name row numbers, dates and profile keys only — never narration,
+   names or amounts — because they reach agents and their deliveries.
+
+```python
+@dataclass
+class ParsedStatement:
+    rows: list[dict]          # tx_date, amount_minor (signed), balance_minor, narration, reference,
+                              # channel, counterparty, counterparty_kind
+    period_from: str | None
+    period_to: str | None
+    opening_minor: int | None
+    closing_minor: int | None
+    warnings: list[str]
+```
+
+A bank whose layout the generic parser genuinely cannot express (e.g. no tables at all) may later get
+a small Python hook named in its profile. None needs one so far.
+
+### 3.1 Statement store
+
+`hearthledger statement add FILE --account ID` hashes the file (sha256), copies it to
+`~/.hearthledger/statements/<bank>/<account_id>/<sha[:16]>.pdf` (folders 700, file 600) and records it
+as `received`. The same file twice returns the first statement with `duplicate: true`; the same file
+under a different account is an error. The hash is of the stored bytes, and the row is written before
+the file gets its final name, so a failure leaves no orphan.
+`hearthledger parse` parses every `received` statement (`--retry` also retries `parse_failed` and
+`unbalanced`) and exits 2 if any failed. An unexpected error marks only that statement `parse_failed`
+and the batch continues. A `parsed` statement is never parsed again: an edited profile could join
+wrapped lines differently and so produce new dedupe keys (§4) for the same transactions. Counterparties are created or reused by (kind, name, case-
+insensitive) and linked to each row.
 
 ## 4. Dedupe
 
@@ -386,7 +437,8 @@ stateDiagram-v2
 | `source add`, `source list` | Onboarder | statement sources |
 | `ingest FILE --account A` | Blacksmith | insert parsed rows (JSON) with dedupe; all-or-nothing |
 | `fetch [--account] [--since]` | Postman | download new statements → `statements` (Phase 4) |
-| `parse [--statement]` | Blacksmith | parse received statements → `transactions` |
+| `statement add FILE --account A [--source] [--msgid]`, `statement list [--status]`, `statement layout S` | Postman, Blacksmith | private statement store (§3.1); listing never shows file paths; layout masks names and numbers |
+| `parse [--statement S] [--retry]` | Blacksmith | parse received statements → `transactions` (§3) |
 | `link [--days 60]` | Blacksmith | transfer linking (§5) |
 | `pending --limit N` | Summarizer | untagged / unsummarised rows, with history hints |
 | `apply --file batch.json` | Summarizer | tags, summaries, assumptions in one transaction |
@@ -397,7 +449,8 @@ stateDiagram-v2
 
 Every write command takes `--actor` (default: `$HEARTHLEDGER_ACTOR`, else `cli`).
 
-Exit `2` (needs attention): `link` created proposed links; `pending` returned rows. Rows a user
+Exit `2` (needs attention): `link` created proposed links; `pending` returned rows; `parse` had a
+statement end `parse_failed` or `unbalanced`. Rows a user
 confirmed can only be changed by a user; a model batch touching one is rejected whole.
 
 ## 8. Gate scripts and ratings
@@ -409,7 +462,9 @@ A gate script runs one CLI command, records a `stage_runs` row, and prints a fin
 {"wakeAgent": true, "context": {"stage": "parse", "statement_id": "st_9f2", "problem": "unbalanced", "diff_minor": 4000}}
 ```
 
-Gate scripts live in hearthledger-agents under `scripts/` and are installed to `~/.hermes/scripts/`.
+Gate scripts live in hearthledger-agents under `profiles/<agent>/scripts/` and are installed into that
+profile's own `scripts/` folder by `hermes profile install` (each profile has its own `HERMES_HOME`).
+Recording `stage_runs` from the gates arrives with the Steward (Phase 7).
 
 **Stage rating (1–5)**, computed by the Steward after each run:
 

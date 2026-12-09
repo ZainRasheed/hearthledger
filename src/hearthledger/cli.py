@@ -12,7 +12,7 @@ import sqlite3
 import sys
 import tomllib
 
-from . import config, db, ledger, linker
+from . import config, db, ledger, linker, statements
 from .money import format_inr
 
 EXIT_OK, EXIT_ERROR, EXIT_ATTENTION = 0, 1, 2
@@ -56,6 +56,18 @@ def _parser():
     s.add_argument("--method", required=True, choices=["email_subscription", "sms_request", "manual_request"])
     s.add_argument("--sender"); s.add_argument("--subject-re"); s.add_argument("--cadence")
     src.add_parser("list")
+
+    stm = sub.add_parser("statement", help="statement files").add_subparsers(dest="action", required=True)
+    s = stm.add_parser("add", help="copy a statement file into the private store")
+    s.add_argument("file"); s.add_argument("--account", required=True)
+    s.add_argument("--source"); s.add_argument("--msgid")
+    s = stm.add_parser("list"); s.add_argument("--status")
+    s = stm.add_parser("layout", help="table structure with names and numbers masked")
+    s.add_argument("statement")
+
+    pa = sub.add_parser("parse", help="parse received statements into the ledger")
+    pa.add_argument("--statement"); pa.add_argument("--retry", action="store_true",
+                                                    help="also retry parse_failed and unbalanced statements")
 
     i = sub.add_parser("ingest", help="ingest parsed rows from a JSON file")
     i.add_argument("file"); i.add_argument("--account", required=True); i.add_argument("--statement")
@@ -137,6 +149,24 @@ def _dispatch(args, cfg, conn):
                                                subject_re=args.subject_re, cadence=args.cadence)}
     if c == "source" and a == "list":
         return {"sources": ledger.list_sources(conn)}
+    if c == "statement" and a == "add":
+        return statements.add_statement(conn, cfg, args.account, args.file, actor=act,
+                                        source_id=args.source, email_msgid=args.msgid)
+    if c == "statement" and a == "list":
+        return {"statements": statements.list_statements(conn, status=args.status)}
+    if c == "statement" and a == "layout":
+        out = statements.statement_layout(conn, cfg, args.statement)
+        if "error" in out:
+            raise ledger.LedgerError(out["error"])
+        return out
+    if c == "parse":
+        if args.statement:
+            results = [statements.parse_statement(conn, cfg, args.statement, actor=act)]
+        else:
+            results = statements.parse_pending(conn, cfg, actor=act, retry=args.retry)
+        failed = sum(1 for r in results if r["status"] != "parsed")
+        return {"results": results, "parsed": len(results) - failed, "failed": failed,
+                "inserted": sum(r["inserted"] for r in results)}
     if c == "ingest":
         with open(args.file) as f:
             data = json.load(f)
@@ -182,6 +212,8 @@ def _needs_attention(args, result):
         return result.get("proposed", 0) > 0
     if args.cmd == "pending":
         return bool(result.get("rows"))
+    if args.cmd == "parse":
+        return result.get("failed", 0) > 0
     return False
 
 
