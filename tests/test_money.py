@@ -23,6 +23,16 @@ class ParseAmount(unittest.TestCase):
         self.assertEqual(parse_amount("500.00 Dr"), -50000)
         self.assertEqual(parse_amount("500.00 CR"), 50000)
 
+    def test_two_sign_markers_are_rejected(self):
+        for bad in ("-500 Dr", "(500) Dr", "-(500)", "-500 Cr"):
+            with self.assertRaises(ValueError, msg=bad):
+                parse_amount(bad)
+
+    def test_infinity_and_nan_are_rejected(self):
+        for bad in ("Infinity", "NaN", "-inf"):
+            with self.assertRaises(ValueError, msg=bad):
+                parse_amount(bad)
+
     def test_blank_and_dash_are_none(self):
         for s in ("", "  ", "-", None):
             self.assertIsNone(parse_amount(s))

@@ -13,18 +13,24 @@ def parse_amount(text):
     s = str(text).strip().replace("₹", "").replace("INR", "").strip()
     if s in ("", "-"):
         return None
-    sign = 1
+    sign, markers = 1, 0
     m = _SUFFIX.search(s)
     if m:
-        sign = -1 if m.group(1).lower() == "dr" else 1
+        sign, markers = (-1 if m.group(1).lower() == "dr" else 1), markers + 1
         s = s[: m.start()].strip()
     if s.startswith("(") and s.endswith(")"):
-        sign, s = -sign, s[1:-1].strip()
+        sign, markers, s = -1, markers + 1, s[1:-1].strip()
+    if s.startswith(("-", "+")):
+        markers += 1
+    if markers > 1:
+        raise ValueError(f"ambiguous sign: {text!r}")
     s = s.replace(",", "").replace(" ", "")
     try:
         value = Decimal(s)
     except InvalidOperation as e:
         raise ValueError(f"not an amount: {text!r}") from e
+    if not value.is_finite():
+        raise ValueError(f"not an amount: {text!r}")
     paise = (value * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     return sign * int(paise)
 

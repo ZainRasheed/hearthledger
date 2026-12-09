@@ -129,6 +129,16 @@ class Apply(unittest.TestCase):
         state = self.conn.execute("SELECT state FROM transactions WHERE tx_id=?", (self.ids[1],)).fetchone()[0]
         self.assertEqual(state, "confirmed")
 
+    def test_model_cannot_overwrite_user_confirmed_row(self):
+        ledger.apply_batch(self.conn, [{"tx_id": self.ids[1], "tags": ["rent"], "summary": "Rent",
+                                        "source": "user"}], actor="user:x")
+        with self.assertRaises(ledger.LedgerError):
+            ledger.apply_batch(self.conn, [{"tx_id": self.ids[1], "tags": ["dining"], "summary": "x",
+                                            "source": "model", "confidence": 0.3}], actor="bank-summarizer")
+        tx = self.conn.execute("SELECT state FROM transactions WHERE tx_id=?", (self.ids[1],)).fetchone()
+        tags = {r[0] for r in self.conn.execute("SELECT tag FROM transaction_tags WHERE tx_id=?", (self.ids[1],))}
+        self.assertEqual((tx[0], tags), ("confirmed", {"rent"}))
+
     def test_unknown_tag_rejects_whole_batch(self):
         with self.assertRaises(ledger.LedgerError):
             ledger.apply_batch(self.conn, [

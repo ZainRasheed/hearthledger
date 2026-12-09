@@ -106,7 +106,9 @@ class Flow(CliCase):
             ]}, f)
         self.assertEqual(self.ok("ingest", rows, "--account", self.acc), {"inserted": 2, "skipped": 0})
         self.assertEqual(self.ok("ingest", rows, "--account", self.acc), {"inserted": 0, "skipped": 2})
-        pend = self.ok("pending", "--limit", "10")["rows"]
+        code, data = self.run_cli("pending", "--limit", "10")
+        self.assertEqual(code, 2)
+        pend = data["rows"]
         self.assertEqual(len(pend), 2)
         batch = os.path.join(self.tmp, "batch.json")
         with open(batch, "w") as f:
@@ -119,6 +121,35 @@ class Flow(CliCase):
 
     def test_link_reports_counts(self):
         self.assertEqual(self.ok("link", "--today", "2026-11-30"), {"confirmed": 0, "proposed": 0})
+
+    def test_bad_input_gives_json_error_not_traceback(self):
+        rows = os.path.join(self.tmp, "bad.json")
+        for payload in ({"rows": [{"amount": "-1", "narration": "no date"}]},
+                        {"rows": [{"tx_date": "01-11-2026", "amount": "Infinity", "narration": "x"}]}):
+            with open(rows, "w") as f:
+                json.dump(payload, f)
+            code, data = self.run_cli("ingest", rows, "--account", self.acc)
+            self.assertEqual(code, 1, payload)
+            self.assertIn("error", data)
+        code, data = self.run_cli("account", "add", "--user", "u_nobody", "--bank", "axis", "--last4", "1234")
+        self.assertEqual(code, 1)
+        self.assertIn("error", data)
+
+    def test_broken_config_gives_json_error(self):
+        with open(os.path.join(self.home, "config.local.toml"), "w") as f:
+            f.write("[summarizer\n")
+        code, data = self.run_cli("bank", "list")
+        self.assertEqual(code, 1)
+        self.assertIn("config", data["error"])
+
+    def test_needs_attention_exit_codes(self):
+        rows = os.path.join(self.tmp, "rows.json")
+        with open(rows, "w") as f:
+            json.dump({"rows": [{"tx_date": "01-11-2026", "amount": "-40", "narration": "Tea", "balance": "1"}]}, f)
+        self.ok("ingest", rows, "--account", self.acc)
+        code, data = self.run_cli("pending")
+        self.assertEqual(code, 2)                                   # rows waiting: wake the Summarizer
+        self.assertEqual(len(data["rows"]), 1)
 
     def test_unknown_command_errors(self):
         with self.assertRaises(SystemExit):

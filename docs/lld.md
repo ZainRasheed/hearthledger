@@ -313,7 +313,9 @@ A debit `o` and a credit `i` form a candidate when:
 | Exactly one candidate on each side | +0.1 |
 
 `confidence = min(1, sum)`. ≥ 0.8 → `status=confirmed`, actor `linker`. 0.5–0.8 → `proposed`, goes to
-the Summarizer's questions. < 0.5 → dropped.
+the Summarizer's questions. < 0.5 → dropped. Pairs are assigned best-first, each row used once.
+A pair a user **rejected** is never proposed again; rejecting a link removes its system tags, and
+on-behalf shares that rest on a rejected transfer stop counting.
 
 ### 5.3 Kind
 | Out account owner | In account owner | kind |
@@ -337,7 +339,8 @@ Example: user 1 pays shop A ₹1,200 (`p`); two days later user 2 sends user 1 �
 3. **Never auto-confirmed.** The Summarizer asks: "Was user 2's ₹1,200 on 12 Nov for Shop A
    (₹1,200, 10 Nov)?" A yes creates the link with `paid_tx_id = p`, `share_minor = 1200_00`.
 4. Partial repayment (Q2): `share_minor` = transfer amount by default; the user may answer with another
-   amount.
+   amount. The shares drawn on one transfer never exceed it, and the shares of one payment never
+   exceed the payment.
 
 Effective spend (view `v_effective_spend`):
 - user 1 bears `p.amount − share_minor`;
@@ -392,7 +395,10 @@ stateDiagram-v2
 | `run start`, `run stage`, `run finish`, `run rate` | Steward, gates | runs and stage_runs |
 | `spend [--group G \| --user U] [--from] [--to]` | anyone | effective spend and income by user and tag (§5.4) |
 
-Every write command takes `--actor` (default: the Hermes profile name from the environment).
+Every write command takes `--actor` (default: `$HEARTHLEDGER_ACTOR`, else `cli`).
+
+Exit `2` (needs attention): `link` created proposed links; `pending` returned rows. Rows a user
+confirmed can only be changed by a user; a model batch touching one is rejected whole.
 
 ## 8. Gate scripts and ratings
 

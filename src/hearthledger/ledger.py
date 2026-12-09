@@ -150,6 +150,8 @@ def list_sources(conn):
 # ---------------------------------------------------------------- ingest
 
 def _normalise_row(r):
+    if not isinstance(r, dict) or not r.get("tx_date"):
+        raise ValueError(f"row needs a tx_date: {r!r}"[:120])
     amount = r["amount_minor"] if "amount_minor" in r else parse_amount(r.get("amount"))
     if amount is None:
         raise ValueError(f"row has no amount: {r.get('narration')!r}")
@@ -191,8 +193,8 @@ def pending(conn, limit=25):
     return [dict(r) for r in conn.execute(
         "SELECT t.tx_id, t.account_id, t.tx_date, t.amount_minor, t.channel, t.reference, "
         "t.narration_raw FROM transactions t WHERE t.state='new' "
-        "AND NOT EXISTS (SELECT 1 FROM transaction_tags x JOIN tags g USING (tag) "
-        "               WHERE x.tx_id=t.tx_id AND g.kind='system') "
+        "AND NOT EXISTS (SELECT 1 FROM transaction_tags x "
+        "               WHERE x.tx_id=t.tx_id AND x.tag LIKE 'transfer:%') "
         "ORDER BY t.tx_date, t.tx_id LIMIT ?", (limit,))]
 
 
@@ -207,7 +209,13 @@ def apply_batch(conn, items, actor):
             confidence?, reason?}
     """
     categories = _category_tags(conn)
+    if len({it.get("tx_id") for it in items}) != len(items):
+        raise LedgerError("a batch may mention each tx_id only once")
     for it in items:
+        if not isinstance(it, dict) or "tx_id" not in it:
+            raise LedgerError("every item needs a tx_id")
+        if len(set(it.get("tags", []))) != len(it.get("tags", [])):
+            raise LedgerError(f"tx {it['tx_id']}: duplicate tags")
         src = it.get("source")
         if src not in TAG_SOURCES:
             raise LedgerError(f"tx {it.get('tx_id')}: source must be one of {sorted(TAG_SOURCES)}")
@@ -217,8 +225,11 @@ def apply_batch(conn, items, actor):
         summary = it.get("summary")
         if summary is not None and len(summary.split()) > SUMMARY_MAX_WORDS:
             raise LedgerError(f"tx {it['tx_id']}: summary longer than {SUMMARY_MAX_WORDS} words")
-        if not conn.execute("SELECT 1 FROM transactions WHERE tx_id=?", (it["tx_id"],)).fetchone():
+        tx = conn.execute("SELECT state FROM transactions WHERE tx_id=?", (it["tx_id"],)).fetchone()
+        if not tx:
             raise LedgerError(f"unknown tx {it['tx_id']}")
+        if tx["state"] == "confirmed" and src != "user":
+            raise LedgerError(f"tx {it['tx_id']} was confirmed by a user; only a user can change it")
     now = _now(conn)
     with transaction(conn):
         for it in items:
@@ -244,4 +255,7 @@ def apply_batch(conn, items, actor):
 def load_batch(path):
     with open(path) as f:
         data = json.load(f)
-    return data["items"] if isinstance(data, dict) else data
+    items = data.get("items") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise LedgerError("batch file must be a list or {\"items\": [...]}")
+    return items

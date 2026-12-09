@@ -8,7 +8,9 @@ import argparse
 import json
 import os
 import secrets
+import sqlite3
 import sys
+import tomllib
 
 from . import config, db, ledger, linker
 from .money import format_inr
@@ -174,17 +176,32 @@ def _print_human(result):
             print(f"{k}: {v}")
 
 
+def _needs_attention(args, result):
+    """LLD §7: exit 2 tells a gate script to wake its agent."""
+    if args.cmd == "link":
+        return result.get("proposed", 0) > 0
+    if args.cmd == "pending":
+        return bool(result.get("rows"))
+    return False
+
+
 def main(argv=None):
     args = _parser().parse_args(argv)
-    cfg = config.load()
     try:
+        try:
+            cfg = config.load()
+        except tomllib.TOMLDecodeError as e:
+            raise ledger.LedgerError(f"config.local.toml is not valid TOML: {e}") from e
         result = _run(args, cfg)
-        code = EXIT_OK
-    except (ledger.LedgerError, ValueError, FileNotFoundError, json.JSONDecodeError) as e:
-        result, code = {"error": str(e)}, EXIT_ERROR
+        code = EXIT_ATTENTION if _needs_attention(args, result) else EXIT_OK
+    except sqlite3.IntegrityError as e:
+        result, code = {"error": f"rejected by the database (unknown id or duplicate?): {e}"}, EXIT_ERROR
+    except (ledger.LedgerError, ValueError, KeyError, TypeError, OSError, json.JSONDecodeError,
+            sqlite3.Error) as e:
+        result, code = {"error": f"{type(e).__name__}: {e}"}, EXIT_ERROR
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
-    elif code:
+    elif code == EXIT_ERROR:
         print(f"error: {result['error']}", file=sys.stderr)
     else:
         _print_human(result)
