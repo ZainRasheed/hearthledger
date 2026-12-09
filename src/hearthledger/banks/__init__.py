@@ -28,6 +28,7 @@ class Profile:
     account_regex: str | None = None
     email_senders: list = field(default_factory=list)
     email_subject_regex: str | None = None
+    email_subject_search: str | None = None
 
     @classmethod
     def from_dict(cls, d):
@@ -50,7 +51,8 @@ class Profile:
                    skip_rows=table.get("skip_rows", []), password_ref=d.get("password_ref"),
                    account_regex=d.get("account", {}).get("regex"),
                    email_senders=[x.lower() for x in d.get("email", {}).get("sender_domains", [])],
-                   email_subject_regex=d.get("email", {}).get("subject_regex"))
+                   email_subject_regex=d.get("email", {}).get("subject_regex"),
+                   email_subject_search=d.get("email", {}).get("subject_search"))
 
     def detects(self, text):
         low = (text or "").lower()

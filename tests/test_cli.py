@@ -229,3 +229,19 @@ class MailCommands(CliCase):
                                                              "problems": [{"problem": "x"}]}):
             code, _ = self.run_cli("fetch")
         self.assertEqual(code, 2)
+
+
+class AutoMigrate(CliCase):
+    def test_commands_apply_pending_migrations_first(self):
+        import sqlite3
+        self.ok("init")
+        path = os.path.join(self.home, "ledger.db")
+        conn = sqlite3.connect(path)
+        conn.execute("DROP TABLE mail_seen")
+        conn.execute("DELETE FROM schema_version WHERE version = 4")
+        conn.commit()
+        conn.close()
+        self.ok("user", "list")
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertTrue(conn.execute("SELECT name FROM sqlite_master WHERE name='mail_seen'").fetchone())

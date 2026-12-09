@@ -40,13 +40,15 @@ class FakeMailbox:
         self.messages = messages          # list of raw bytes
         self.searches, self.closed, self.fetched = [], False, []
 
-    def search(self, since, sender):
-        self.searches.append((since, sender))
+    def search(self, since, sender, subject=None):
+        self.searches.append((since, sender, subject))
         return [str(i) for i, raw in enumerate(self.messages, 1)
-                if sender in email.message_from_bytes(raw)["From"]]
+                if sender in email.message_from_bytes(raw)["From"]
+                and (subject is None or subject.lower() in email.message_from_bytes(raw)["Subject"].lower())]
 
-    def headers(self, uid):
-        return email.message_from_bytes(self.messages[int(uid) - 1])
+    def headers_many(self, uids):
+        self.header_batches = getattr(self, "header_batches", []) + [list(uids)]
+        return {u: email.message_from_bytes(self.messages[int(u) - 1]) for u in uids}
 
     def message(self, uid):
         self.fetched.append(uid)
@@ -58,7 +60,7 @@ class FakeMailbox:
 
 TEST_PROFILE = Profile.from_dict({
     "bank_id": "axis", "name": "Test Bank", "detect": {"any_text": ["test bank"]},
-    "email": {"sender_domains": ["example.com"], "subject_regex": "statement"},
+    "email": {"sender_domains": ["example.com"], "subject_regex": "statement", "subject_search": "Statement"},
     "table": {"columns": {"date": ["date"], "narration": ["details"], "debit": ["debit"],
                           "credit": ["credit"], "balance": ["balance"]}},
 })
@@ -164,6 +166,12 @@ class Fetch(FetchCase):
         self.fetch(box)
         self.assertEqual(box.searches[0][0].isoformat(), "2026-09-25")   # last seen minus 7 days
 
+    def test_search_is_narrowed_by_subject_words_on_the_server(self):
+        box = FakeMailbox([make_email("<m1@example.com>"), make_email("<m2@example.com>", subject="Alert: debit")])
+        self.fetch(box)
+        self.assertEqual(box.searches[0][2], "Statement")
+        self.assertEqual(box.header_batches, [["1"]])
+
     def test_account_filter(self):
         ledger.add_source(self.conn, self.h["ravi_axis"], "email_subscription", actor="test")
         box = FakeMailbox([])
@@ -213,6 +221,65 @@ class Errors(FetchCase):
             mail.open_mailbox(self.cfg, secret_resolver=lambda ref: "s3cret-pw", imap_class=BadIMAP)
         self.assertNotIn("s3cret-pw", str(cm.exception))
         self.assertIn("app password", str(cm.exception))
+
+
+class ImapBatching(unittest.TestCase):
+    def test_headers_are_fetched_in_batches_and_keyed_by_uid(self):
+        calls = []
+
+        class FakeIMAP:
+            def __init__(self, *a, **k):
+                pass
+
+            def login(self, u, p):
+                pass
+
+            def select(self, folder, readonly=False):
+                return "OK", [b"3"]
+
+            def uid(self, cmd, *args):
+                calls.append((cmd,) + args)
+                uids = args[0].split(",")
+                data = []
+                for u in uids:
+                    data += [(f"{int(u) + 100} (UID {u} BODY[HEADER.FIELDS (FROM)] {{10}}".encode(),
+                              f"Subject: s{u}\r\n\r\n".encode()), b")"]
+                return "OK", data
+
+            def logout(self):
+                pass
+
+        cfg = config.Config(home="/nonexistent", data=config.load("/nonexistent").data)
+        cfg.data["mailbox"]["user"] = "asha@example.com"
+        box = mail.open_mailbox(cfg, secret_resolver=lambda ref: "pw", imap_class=FakeIMAP)
+        got = box.headers_many([str(i) for i in range(1, 251)], batch=100)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(str(got["7"]["Subject"]), "s7")
+        self.assertTrue(all("PEEK" in c[2] for c in calls))
+
+    def test_subject_words_are_validated_before_searching(self):
+        class FakeIMAP:
+            def __init__(self, *a, **k):
+                pass
+
+            def login(self, u, p):
+                pass
+
+            def select(self, folder, readonly=False):
+                return "OK", [b"0"]
+
+            def uid(self, cmd, *args):
+                return "OK", [b""]
+
+            def logout(self):
+                pass
+
+        import datetime
+        cfg = config.Config(home="/nonexistent", data=config.load("/nonexistent").data)
+        cfg.data["mailbox"]["user"] = "asha@example.com"
+        box = mail.open_mailbox(cfg, secret_resolver=lambda ref: "pw", imap_class=FakeIMAP)
+        with self.assertRaises(mail.MailboxError):
+            box.search(datetime.date(2026, 1, 1), "example.com", subject='x" OR ALL')
 
 
 class ImapMailboxIsReadOnly(unittest.TestCase):

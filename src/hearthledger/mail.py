@@ -27,6 +27,9 @@ FIRST_RUN_DAYS = 400                # how far back the first fetch looks
 OVERLAP_DAYS = 7                    # later fetches re-look this far before the last seen email
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 _SEARCH_TOKEN = re.compile(r"^[A-Za-z0-9._@+-]+$")
+_SUBJECT_WORDS = re.compile(r"^[A-Za-z0-9 ._:-]{1,64}$")
+_UID = re.compile(rb"UID (\d+)")
+HEADER_BATCH = 200
 
 
 class MailboxError(ledger.LedgerError):
@@ -40,11 +43,16 @@ class ImapMailbox:
         if typ != "OK":
             raise MailboxError(f"mailbox folder {folder!r} not found")
 
-    def search(self, since, sender):
+    def search(self, since, sender, subject=None):
+        """Server-side search: since date, sender (substring), and optional subject words. The exact
+        domain and subject regex are checked afterwards on each header."""
         if not _SEARCH_TOKEN.match(sender):
             raise MailboxError("sender filter may only contain letters, digits and . _ @ + -")
+        if subject is not None and not _SUBJECT_WORDS.match(subject):
+            raise MailboxError("subject_search may only contain letters, digits, spaces and . _ : -")
         date = f"{since.day:02d}-{_MONTHS[since.month - 1]}-{since.year}"
-        typ, data = self._imap.uid("SEARCH", "SINCE", date, "FROM", f'"{sender}"')
+        criteria = ["SINCE", date, "FROM", f'"{sender}"'] + (["SUBJECT", f'"{subject}"'] if subject else [])
+        typ, data = self._imap.uid("SEARCH", *criteria)
         if typ != "OK":
             raise MailboxError("mailbox search failed")
         return [x.decode() if isinstance(x, bytes) else str(x) for x in (data[0] or b"").split()]
@@ -58,9 +66,22 @@ class ImapMailbox:
                 return item[1]
         return b""
 
-    def headers(self, uid):
-        raw = self._fetch(uid, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
-        return email.message_from_bytes(raw, policy=email.policy.default)
+    def headers_many(self, uids, batch=HEADER_BATCH):
+        """Headers for many messages, a batch per round trip. Returns {uid: message}."""
+        out = {}
+        uids = list(uids)
+        for i in range(0, len(uids), batch):
+            chunk = uids[i:i + batch]
+            typ, data = self._imap.uid("FETCH", ",".join(chunk),
+                                       "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
+            if typ != "OK":
+                raise MailboxError("mailbox fetch failed")
+            for item in data:
+                if isinstance(item, tuple) and len(item) > 1:
+                    m = _UID.search(item[0] or b"")
+                    if m:
+                        out[m.group(1).decode()] = email.message_from_bytes(item[1], policy=email.policy.default)
+        return out
 
     def message(self, uid):
         return self._fetch(uid, "(BODY.PEEK[])")
@@ -219,11 +240,13 @@ def _fetch_source(conn, cfg, actor, src, box, profile_loader, max_bytes, dry_run
 
     uids = []
     for d in domains:
-        uids += [u for u in box.search(since, d) if u not in uids]
+        uids += [u for u in box.search(since, d, profile.email_subject_search if not src["subject_re"] else None)
+                 if u not in uids]
     latest = None
+    headers = box.headers_many(uids) if uids else {}
     for uid in uids:
-        hdr = box.headers(uid)
-        if not _domain_ok(hdr["From"], domains) or not subject_rx.search(str(hdr["Subject"] or "")):
+        hdr = headers.get(uid)
+        if hdr is None or not _domain_ok(hdr["From"], domains) or not subject_rx.search(str(hdr["Subject"] or "")):
             continue
         result["messages_matched"] += 1
         when = _msg_date(hdr)

@@ -16,6 +16,7 @@ regex = 'period from (?P<from>\d{2}-\d{2}-\d{4}) to (?P<to>\d{2}-\d{2}-\d{4})'
 # subject must match. Axis moved to the .bank.in domain in 2026.
 sender_domains = ["axis.bank.in", "axisbank.com"]
 subject_regex = 'axis bank statement'
+subject_search = "Statement"     # plain words the mail server filters by first (alerts share the domain)
 
 [account]
 # Printed account number; only its last 4 characters are used, to check the statement belongs to

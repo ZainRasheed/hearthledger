@@ -132,6 +132,8 @@ def _run(args, cfg):
         raise ledger.LedgerError(f"no database at {cfg.db_path}; run `hearthledger init` first")
     conn = db.connect(cfg.db_path)
     try:
+        if args.cmd != "migrate":
+            db.migrate(conn)          # migrations only add; an older database catches up first
         return _dispatch(args, cfg, conn)
     finally:
         conn.close()
