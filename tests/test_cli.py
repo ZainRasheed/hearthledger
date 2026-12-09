@@ -1,0 +1,130 @@
+import contextlib
+import io
+import json
+import os
+import pathlib
+import stat
+import tempfile
+import unittest
+from unittest import mock
+
+from hearthledger import cli
+
+
+class CliCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = os.path.join(tmp.name, "hl")
+        patcher = mock.patch.dict(os.environ, {"HEARTHLEDGER_HOME": self.home, "HEARTHLEDGER_ACTOR": "test"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.tmp = tmp.name
+
+    def run_cli(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["--json", *args])
+        return code, (json.loads(out.getvalue()) if out.getvalue().strip() else None)
+
+    def ok(self, *args):
+        code, data = self.run_cli(*args)
+        self.assertEqual(code, 0, data)
+        return data
+
+
+class Init(CliCase):
+    def test_init_creates_private_home_and_salt(self):
+        self.ok("init")
+        self.assertEqual(stat.S_IMODE(os.stat(self.home).st_mode), 0o700)
+        salt = os.path.join(self.home, "salt")
+        self.assertEqual(stat.S_IMODE(os.stat(salt).st_mode), 0o600)
+        self.assertTrue(os.path.exists(os.path.join(self.home, "ledger.db")))
+
+    def test_init_is_idempotent(self):
+        self.ok("init")
+        salt = pathlib.Path(self.home, "salt").read_text()
+        self.ok("init")
+        self.assertEqual(pathlib.Path(self.home, "salt").read_text(), salt)
+
+    def test_database_file_is_private(self):
+        self.ok("init")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.home, "ledger.db")).st_mode), 0o600)
+
+    def test_plain_text_output_does_not_crash(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["init"]), 0)
+            self.assertEqual(cli.main(["bank", "list"]), 0)
+            self.assertEqual(cli.main(["spend"]), 0)
+        self.assertIn("migrations_applied", out.getvalue())
+        self.assertIn("axis", out.getvalue())
+
+    def test_plain_text_counts_are_not_shown_as_money(self):
+        self.ok("init")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["ingest", "/nonexistent.json", "--account", "x"])
+            cli.main(["link", "--today", "2026-11-30"])
+        self.assertIn("confirmed: 0", out.getvalue())
+        self.assertNotIn("₹", out.getvalue())
+
+    def test_common_banks_are_seeded(self):
+        self.ok("init")
+        banks = {b["bank_id"] for b in self.ok("bank", "list")["banks"]}
+        self.assertTrue({"axis", "hdfc", "icici", "sbi", "kotak"} <= banks)
+
+
+class Flow(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.ok("init")
+        self.asha = self.ok("user", "add", "Asha Test")["user_id"]
+        self.ravi = self.ok("user", "add", "Ravi Test")["user_id"]
+        self.acc = self.ok("account", "add", "--user", self.asha, "--bank", "axis", "--last4", "XXXX0001")["account_id"]
+
+    def test_account_keeps_last4_only(self):
+        accounts = self.ok("account", "list")["accounts"]
+        self.assertEqual([a["last4"] for a in accounts], ["0001"])
+
+    def test_group_sharing_rules_are_enforced(self):
+        g = self.ok("group", "create", "Home", "--owner", self.asha)["group_id"]
+        self.ok("group", "join", g, "--user", self.ravi)
+        code, data = self.run_cli("group", "share", g, "--account", self.acc, "--user", self.ravi)
+        self.assertEqual(code, 1)
+        self.assertIn("own accounts", data["error"])
+        self.ok("group", "share", g, "--account", self.acc, "--user", self.asha)
+        [grp] = self.ok("group", "list")["groups"]
+        self.assertEqual((grp["members"], grp["shared_accounts"]), (2, 1))
+
+    def test_ingest_tag_and_spend(self):
+        rows = os.path.join(self.tmp, "rows.json")
+        with open(rows, "w") as f:
+            json.dump({"rows": [
+                {"tx_date": "01-11-2026", "amount": "-40.00", "narration": "UPI/Tea", "balance": "960"},
+                {"tx_date": "02-11-2026", "amount": "-1,200.00", "narration": "UPI/Shop A", "balance": "-240"},
+            ]}, f)
+        self.assertEqual(self.ok("ingest", rows, "--account", self.acc), {"inserted": 2, "skipped": 0})
+        self.assertEqual(self.ok("ingest", rows, "--account", self.acc), {"inserted": 0, "skipped": 2})
+        pend = self.ok("pending", "--limit", "10")["rows"]
+        self.assertEqual(len(pend), 2)
+        batch = os.path.join(self.tmp, "batch.json")
+        with open(batch, "w") as f:
+            json.dump({"items": [{"tx_id": pend[0]["tx_id"], "tags": ["dining"], "summary": "Tea",
+                                  "source": "model", "confidence": 0.9, "reason": "tea"}]}, f)
+        self.assertEqual(self.ok("apply", batch), {"applied": 1})
+        spend = self.ok("spend", "--user", self.asha)
+        self.assertEqual(spend["by_user"][self.asha], 124000)
+        self.assertEqual(spend["by_tag"]["dining"], 4000)
+
+    def test_link_reports_counts(self):
+        self.assertEqual(self.ok("link", "--today", "2026-11-30"), {"confirmed": 0, "proposed": 0})
+
+    def test_unknown_command_errors(self):
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.main(["nope"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,24 +9,13 @@ Phases 2–7; changes to them go through a PR that updates this file.
 |---|---|---|
 | `~/.hearthledger/ledger.db` | SQLite database | never |
 | `~/.hearthledger/statements/<bank>/<account_id>/<yyyy-mm>/<sha256>.pdf` | downloaded statements, named by hash | never |
-| `~/.hearthledger/config.local.yaml` | mailbox host/user, keychain service names, schedule | never |
-| `config.example.yaml` (repo) | the same file with placeholder values | yes |
+| `~/.hearthledger/config.local.toml` | mailbox host/user, keychain service names, schedule | never |
+| `~/.hearthledger/salt` | random salt for hashing UPI handles (mode 600) | never |
+| `~/.hearthledger/venv/` | Python 3.14 environment for the CLI | never |
+| `config.example.toml` (repo) | the same file with placeholder values | yes |
 
-```yaml
-# config.example.yaml
-mailbox:
-  host: imap.gmail.com
-  user: you@example.com
-  password_ref: keychain:hearthledger-mailbox     # service name, never the value
-banks:
-  axis:
-    pdf_password_ref: keychain:hearthledger-axis-pdf
-schedule:
-  daily_at: "09:00"
-summarizer:
-  batch_size: 25
-  ask_below_confidence: 0.6
-```
+See [`config.example.toml`](../config.example.toml). Values are TOML (read with the standard
+library's `tomllib`).
 
 A `keychain:<service>` ref is resolved at use time with `security find-generic-password -s <service> -w`.
 Resolved values are never logged, printed, written to the database or passed to a model.
@@ -388,10 +377,12 @@ stateDiagram-v2
 
 | Command | Used by | Does |
 |---|---|---|
-| `init`, `migrate` | setup | create / upgrade the database |
+| `init`, `migrate` | setup | create `~/.hearthledger` (mode 700), salt, database; upgrade it |
+| `bank list` | anyone | supported banks |
 | `user add`, `account add`, `group create`, `group join`, `group share`, `group unshare` | Onboarder | U1–U6 |
 | `source add`, `source list` | Onboarder | statement sources |
-| `fetch [--account] [--since]` | Postman | download new statements → `statements` |
+| `ingest FILE --account A` | Blacksmith | insert parsed rows (JSON) with dedupe; all-or-nothing |
+| `fetch [--account] [--since]` | Postman | download new statements → `statements` (Phase 4) |
 | `parse [--statement]` | Blacksmith | parse received statements → `transactions` |
 | `link [--days 60]` | Blacksmith | transfer linking (§5) |
 | `pending --limit N` | Summarizer | untagged / unsummarised rows, with history hints |
@@ -399,7 +390,7 @@ stateDiagram-v2
 | `ask record`, `ask answer` | Summarizer | questions table |
 | `health` | Steward | stuck statements, failed stages, overdue sources |
 | `run start`, `run stage`, `run finish`, `run rate` | Steward, gates | runs and stage_runs |
-| `stats [--group] [--period]` | anyone | totals by tag, effective spend |
+| `spend [--group G \| --user U] [--from] [--to]` | anyone | effective spend and income by user and tag (§5.4) |
 
 Every write command takes `--actor` (default: the Hermes profile name from the environment).
 
