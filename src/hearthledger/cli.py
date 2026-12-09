@@ -265,6 +265,11 @@ def main(argv=None):
     except (ledger.LedgerError, ValueError, KeyError, TypeError, OSError, json.JSONDecodeError,
             sqlite3.Error) as e:
         result, code = {"error": f"{type(e).__name__}: {e}"}, EXIT_ERROR
+    except Exception as e:                  # its text may quote untrusted input (an email, a PDF)
+        if os.environ.get("HEARTHLEDGER_DEBUG"):
+            raise
+        result, code = {"error": f"unexpected {type(e).__name__} (details hidden; rerun with "
+                                 "HEARTHLEDGER_DEBUG=1 to see them)"}, EXIT_ERROR
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif code == EXIT_ERROR:

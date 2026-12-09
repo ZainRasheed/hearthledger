@@ -245,3 +245,13 @@ class AutoMigrate(CliCase):
         conn = sqlite3.connect(path)
         self.addCleanup(conn.close)
         self.assertTrue(conn.execute("SELECT name FROM sqlite_master WHERE name='mail_seen'").fetchone())
+
+
+class UnexpectedErrors(CliCase):
+    def test_unexpected_exception_is_json_without_its_text(self):
+        self.ok("init")
+        with mock.patch("hearthledger.cli._dispatch", side_effect=RuntimeError("detail from an email")):
+            code, data = self.run_cli("user", "list")
+        self.assertEqual(code, 1)
+        self.assertIn("RuntimeError", data["error"])
+        self.assertNotIn("detail from an email", data["error"])

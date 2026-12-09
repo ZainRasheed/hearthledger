@@ -7,6 +7,7 @@ never logged. Results name statement ids and counts only: no addresses, subjects
 
 import datetime
 import email
+import hashlib
 import email.policy
 import email.utils
 import imaplib
@@ -15,8 +16,10 @@ import os
 import re
 import socket
 import ssl
+import sqlite3
 import tempfile
 import zipfile
+import zlib
 
 from . import ledger, statements
 from .banks import load_profile
@@ -24,12 +27,18 @@ from .config import SecretNotFound, resolve_secret
 
 MAX_BYTES = 25 * 1024 * 1024        # per attachment or zip member
 MAX_ZIP_MEMBERS = 50
+MAX_MESSAGE_BYTES = 60 * 1024 * 1024    # whole email, checked before downloading it
+MAX_EMAIL_PDF_BYTES = 100 * 1024 * 1024 # all PDFs taken from one email together
 FIRST_RUN_DAYS = 400                # how far back the first fetch looks
 OVERLAP_DAYS = 7                    # later fetches re-look this far before the last seen email
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 _SEARCH_TOKEN = re.compile(r"^[A-Za-z0-9._@+-]+$")
 _SUBJECT_WORDS = re.compile(r"^[A-Za-z0-9 ._:-]{1,64}$")
-_UID = re.compile(rb"UID (\d+)")
+_UID = re.compile(rb"\bUID (\d+)")
+_SIZE = re.compile(rb"RFC822\.SIZE (\d+)")
+_GOOD_MSGID = re.compile(r"^<[^<>\s@]+@[^<>\s@]+>$")
+_HEADER_FIELDS = "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID AUTHENTICATION-RESULTS)])"
+GMAIL_AUTHSERV_ID = "mx.google.com"
 HEADER_BATCH = 200
 CONNECT_TIMEOUT = 10                # per address; a dead IPv6 route must not cost a minute each
 
@@ -93,21 +102,35 @@ class ImapMailbox:
         return b""
 
     def headers_many(self, uids, batch=HEADER_BATCH):
-        """Headers for many messages, a batch per round trip. Returns {uid: message}."""
+        """Headers and sizes for many messages, a batch per round trip. Returns {uid: (message, size)}.
+        UID and RFC822.SIZE may come before or after the header literal, depending on the server."""
         out = {}
         uids = list(uids)
         for i in range(0, len(uids), batch):
             chunk = uids[i:i + batch]
-            typ, data = self._imap.uid("FETCH", ",".join(chunk),
-                                       "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])")
+            typ, data = self._imap.uid("FETCH", ",".join(chunk), _HEADER_FIELDS)
             if typ != "OK":
                 raise MailboxError("mailbox fetch failed")
+            pending = None
             for item in data:
                 if isinstance(item, tuple) and len(item) > 1:
-                    m = _UID.search(item[0] or b"")
-                    if m:
-                        out[m.group(1).decode()] = email.message_from_bytes(item[1], policy=email.policy.default)
+                    if pending:
+                        self._keep(out, *pending)
+                    pending = [item[0] or b"", item[1]]
+                elif isinstance(item, bytes) and pending:
+                    pending[0] += b" " + item
+                    self._keep(out, *pending)
+                    pending = None
+            if pending:
+                self._keep(out, *pending)
         return out
+
+    @staticmethod
+    def _keep(out, meta, body):
+        uid, size = _UID.search(meta), _SIZE.search(meta)
+        if uid:
+            out[uid.group(1).decode()] = (email.message_from_bytes(body, policy=email.policy.default),
+                                          int(size.group(1)) if size else None)
 
     def message(self, uid):
         return self._fetch(uid, "(BODY.PEEK[])")
@@ -117,6 +140,13 @@ class ImapMailbox:
             self._imap.logout()
         except Exception:
             pass
+
+
+def _logout(imap):
+    try:
+        imap.logout()
+    except Exception:
+        pass
 
 
 def open_mailbox(cfg, secret_resolver=resolve_secret, imap_class=_IMAP4_SSL):
@@ -138,9 +168,13 @@ def open_mailbox(cfg, secret_resolver=resolve_secret, imap_class=_IMAP4_SSL):
     try:
         imap.login(mb["user"], password)
     except imaplib.IMAP4.error:
-        imap.logout()
+        _logout(imap)
         raise MailboxError(f"mailbox login failed. Check the app password in keychain entry '{service}' "
                            "(Gmail needs an app password, not your normal password).") from None
+    except Exception as e:                      # never let the error text (which may quote it) out
+        _logout(imap)
+        raise MailboxError(f"mailbox login failed ({type(e).__name__}). Check the app password in keychain "
+                           f"entry '{service}'.") from None
     finally:
         del password
     return ImapMailbox(imap, mb.get("folder") or "INBOX")
@@ -148,15 +182,68 @@ def open_mailbox(cfg, secret_resolver=resolve_secret, imap_class=_IMAP4_SSL):
 
 # ------------------------------------------------------------------ matching and extraction
 
-def _domain_ok(from_header, domains):
-    addr = email.utils.parseaddr(str(from_header or ""))[1].lower()
-    dom = addr.rpartition("@")[2]
+def _addr(from_header):
+    return email.utils.parseaddr(str(from_header or ""))[1].lower()
+
+
+def _dom_ok(dom, domains):
     return bool(dom) and any(dom == d or dom.endswith("." + d) for d in domains)
+
+
+def _domain_ok(from_header, domains):
+    return _dom_ok(_addr(from_header).rpartition("@")[2], domains)
+
+
+def _authenticated(hdr, domains, authserv_id):
+    """Trust only the TOPMOST Authentication-Results header: the receiving server adds it last, so
+    anything below it may have been written by the sender. It must come from `authserv_id` (when set)
+    and show DKIM or DMARC pass for one of the bank's domains."""
+    found = hdr.get_all("Authentication-Results") or []
+    if not found:
+        return False
+    serv, _, rest = " ".join(str(found[0]).split()).partition(";")
+    if authserv_id and (serv.split() or [""])[0].lower() != authserv_id.lower():
+        return False
+    for clause in rest.lower().split(";"):
+        m = re.match(r"\s*(dkim|dmarc)\s*=\s*pass\b(.*)", clause)
+        if m and any(_dom_ok(d, domains) for _, d in re.findall(r"header\.(d|i|from)\s*=\s*@?([a-z0-9.-]+)", m.group(2))):
+            return True
+    return False
+
+
+class _Rules:
+    """One source's email rules: senders (domains, or full addresses) and a subject regex."""
+
+    def __init__(self, src, profile):
+        sender = (src["sender"] or "").strip().lower()
+        self.senders = [sender] if sender else [d.lower() for d in profile.email_senders]
+        subject_re = src["subject_re"] or profile.email_subject_regex
+        if not self.senders or not subject_re:
+            raise ValueError(f"no email rules for {src['bank_id']} (profile [email] or source sender/subject_re)")
+        try:
+            self.subject = re.compile(subject_re, re.IGNORECASE)
+        except re.error:
+            raise ValueError("the subject regex for this source is invalid") from None
+        self.search_subject = None if src["subject_re"] else profile.email_subject_search
+        self.domains = [s.rpartition("@")[2] for s in self.senders]
+
+    def sender_ok(self, from_header):
+        addr = _addr(from_header)
+        return any(addr == s if "@" in s else _dom_ok(addr.rpartition("@")[2], [s]) for s in self.senders)
+
+    def matches(self, hdr):
+        return self.sender_ok(hdr["From"]) and bool(self.subject.search(str(hdr["Subject"] or "")))
+
+
+def _leaf_parts(msg):
+    for part in msg.walk():                 # descends into nested multiparts and forwarded emails
+        if not part.is_multipart():
+            yield part
 
 
 def _attachments(msg, max_bytes):
     """Yield (pdf_bytes, None) or (None, problem) for each statement-like attachment."""
-    for part in msg.iter_attachments():
+    for part in _leaf_parts(msg):
         name = (part.get_filename() or "").lower()
         ctype = part.get_content_type()
         is_pdf, is_zip = name.endswith(".pdf") or ctype == "application/pdf", \
@@ -175,7 +262,7 @@ def _attachments(msg, max_bytes):
 def _zip_members(data, max_bytes):
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, ValueError, EOFError):
         yield None, "zip attachment is not a readable zip"
         return
     members = [i for i in z.infolist() if not i.is_dir() and i.filename.lower().endswith(".pdf")]
@@ -189,8 +276,12 @@ def _zip_members(data, max_bytes):
         if info.file_size > max_bytes:
             yield None, f"zip member too large ({info.file_size // 1024} KB)"
             continue
-        with z.open(info) as f:
-            body = f.read(max_bytes + 1)
+        try:
+            with z.open(info) as f:
+                body = f.read(max_bytes + 1)
+        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, ValueError, zlib.error):
+            yield None, "a file in the zip could not be read"     # never echo the member's name
+            continue
         if len(body) > max_bytes:
             yield None, "zip member too large"
         elif not body.startswith(b"%PDF-"):
@@ -203,8 +294,17 @@ def _msg_date(hdr):
     try:
         d = email.utils.parsedate_to_datetime(str(hdr["Date"]))
         return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
+
+
+def _msgid(hdr):
+    """Message-ID if it looks real, else a stable stand-in made from a hash of date, sender and subject."""
+    raw = str(hdr["Message-ID"] or "").strip()
+    if _GOOD_MSGID.match(raw):
+        return raw
+    digest = hashlib.sha256("|".join(str(hdr[h] or "") for h in ("Date", "From", "Subject")).encode()).hexdigest()
+    return f"<no-id-{digest[:24]}>"
 
 
 def _store_pdf(conn, cfg, account_id, data, actor, source_id, msgid):
@@ -222,91 +322,140 @@ def _store_pdf(conn, cfg, account_id, data, actor, source_id, msgid):
 
 # ------------------------------------------------------------------ fetch
 
+# Errors that mean the mailbox or database is unusable right now: stop the run and mark nothing, so the
+# next run retries. Anything else is about one email: report it and move on.
+_TRANSIENT = (MailboxError, OSError, sqlite3.OperationalError, imaplib.IMAP4.error)
+
+
 def fetch(conn, cfg, actor, account_id=None, since=None, mailbox=None, profile_loader=load_profile,
           max_bytes=MAX_BYTES, dry_run=False, recheck=False, today=None):
-    sources = conn.execute(
+    every = conn.execute(
         "SELECT s.source_id, s.account_id, s.sender, s.subject_re, s.last_seen_at, a.bank_id "
         "FROM statement_sources s JOIN bank_accounts a USING (account_id) "
-        "WHERE s.method='email_subscription' AND (:a IS NULL OR s.account_id=:a) ORDER BY s.source_id",
-        {"a": account_id}).fetchall()
+        "WHERE s.method='email_subscription' ORDER BY s.source_id").fetchall()
+    sources = [s for s in every if account_id is None or s["account_id"] == account_id]
     result = {"sources": len(sources), "messages_matched": 0, "already_seen": 0, "new_statements": [],
               "duplicates": 0, "problems": []}
     if not sources:
         return result
+    rules = {}
+    for src in every:                       # all sources, so an email two accounts' rules match is caught
+        try:
+            profile = profile_loader(src["bank_id"], extra_dirs=[os.path.join(cfg.home, "banks")])
+            rules[src["source_id"]] = _Rules(src, profile)
+        except KeyError:
+            rules[src["source_id"]] = f"no bank profile for {src['bank_id']}"
+        except ValueError as e:
+            rules[src["source_id"]] = str(e)
+    mb = cfg.data.get("mailbox", {})
+    authserv = mb.get("authserv_id") or (GMAIL_AUTHSERV_ID if mb.get("host") == "imap.gmail.com" else "")
     today = today or datetime.date.today()
     box = mailbox or open_mailbox(cfg)
     try:
         for src in sources:
-            _fetch_source(conn, cfg, actor, src, box, profile_loader, max_bytes, dry_run, recheck,
+            if isinstance(rules[src["source_id"]], str):
+                result["problems"].append({"source_id": src["source_id"], "email_date": None,
+                                           "problem": rules[src["source_id"]]})
+                continue
+            _fetch_source(conn, cfg, actor, src, rules, authserv, box, max_bytes, dry_run, recheck,
                           since, today, result)
     finally:
         box.close()
     return result
 
 
-def _fetch_source(conn, cfg, actor, src, box, profile_loader, max_bytes, dry_run, recheck, since, today, result):
-    def problem(text, when=None):
-        result["problems"].append({"source_id": src["source_id"], "email_date": when, "problem": text})
+def _fetch_source(conn, cfg, actor, src, rules, authserv, box, max_bytes, dry_run, recheck, since, today, result):
+    sid = src["source_id"]
+    mine = rules[sid]
 
-    try:
-        profile = profile_loader(src["bank_id"], extra_dirs=[os.path.join(cfg.home, "banks")])
-    except KeyError:
-        return problem(f"no bank profile for {src['bank_id']}")
-    domains = [src["sender"].lower()] if src["sender"] else profile.email_senders
-    subject_re = src["subject_re"] or profile.email_subject_regex
-    if not domains or not subject_re:
-        return problem(f"no email rules for {src['bank_id']} (profile [email] or source sender/subject_re)")
-    subject_rx = re.compile(subject_re, re.IGNORECASE)
+    def problem(text, when=None):
+        result["problems"].append({"source_id": sid, "email_date": when, "problem": text})
 
     if since is None:
         if src["last_seen_at"]:
             since = datetime.date.fromisoformat(src["last_seen_at"][:10]) - datetime.timedelta(days=OVERLAP_DAYS)
         else:
             since = today - datetime.timedelta(days=FIRST_RUN_DAYS)
+    cap = datetime.datetime.combine(today, datetime.time(23, 59, 59), tzinfo=datetime.timezone.utc)
 
     uids = []
-    for d in domains:
-        uids += [u for u in box.search(since, d, profile.email_subject_search if not src["subject_re"] else None)
-                 if u not in uids]
-    latest = None
+    for sender in mine.senders:
+        uids += [u for u in box.search(since, sender, mine.search_subject) if u not in uids]
     headers = box.headers_many(uids) if uids else {}
+    missing = [u for u in uids if u not in headers]
+    if missing:
+        problem(f"the mail server returned no headers for {len(missing)} message(s)")
+    latest = None
     for uid in uids:
-        hdr = headers.get(uid)
-        if hdr is None or not _domain_ok(hdr["From"], domains) or not subject_rx.search(str(hdr["Subject"] or "")):
+        if uid not in headers:
+            continue
+        hdr, size = headers[uid]
+        if not mine.matches(hdr):
             continue
         result["messages_matched"] += 1
         when = _msg_date(hdr)
         day = when.date().isoformat() if when else None
-        msgid = str(hdr["Message-ID"] or "").strip() or f"<no-id:{src['source_id']}:{uid}:{day}>"
-        seen = conn.execute("SELECT 1 FROM mail_seen WHERE msgid=?", (msgid,)).fetchone() or \
-            conn.execute("SELECT 1 FROM statements WHERE email_msgid=?", (msgid,)).fetchone()
-        if seen and not recheck:
+        msgid = _msgid(hdr)
+        if not recheck and conn.execute("SELECT 1 FROM mail_seen WHERE msgid=? AND source_id=?",
+                                        (msgid, sid)).fetchone():
             result["already_seen"] += 1
             continue
         if dry_run:
             continue
-        if when and (latest is None or when > latest):
-            latest = when
-        msg = email.message_from_bytes(box.message(uid), policy=email.policy.default)
-        outcome, found, issues = "problem", False, 0
-        for data, issue in _attachments(msg, max_bytes):
-            if issue:
-                problem(issue, day)
-                issues += 1
-                continue
-            found = True
-            res = _store_pdf(conn, cfg, src["account_id"], data, actor, src["source_id"], msgid)
-            if res["duplicate"]:
-                result["duplicates"] += 1
-                outcome = "duplicate" if outcome != "stored" else outcome
-            else:
-                result["new_statements"].append(res["statement_id"])
-                outcome = "stored"
-        if not found and not issues:
-            problem("no statement attachment", day)
+        if when:
+            when = min(when, cap)           # a future Date header must not push the window past today
+            latest = when if latest is None or when > latest else latest
+        others = sorted(o for o, r in rules.items() if o != sid and not isinstance(r, str) and r.matches(hdr))
+        if not _authenticated(hdr, mine.domains, authserv):
+            problem("statement-looking email failed sender authentication (DKIM/DMARC); ignored", day)
+            outcome = "problem"
+        elif others:
+            problem(f"this email matches the email rules of more than one account ({', '.join([sid] + others)}); "
+                    "give each source its own --subject-re", day)
+            outcome = "problem"
+        elif size and size > MAX_MESSAGE_BYTES:
+            problem(f"email too large ({size // (1024 * 1024)} MB); not downloaded", day)
+            outcome = "problem"
+        else:
+            try:
+                outcome = _take_attachments(conn, cfg, actor, src, box, uid, msgid, max_bytes, day, problem, result)
+            except _TRANSIENT:
+                raise
+            except ledger.LedgerError as e:
+                problem(f"could not store this email's statement: {e}", day)
+                outcome = "problem"
+            except Exception as e:
+                problem(f"could not read this email ({type(e).__name__})", day)
+                outcome = "problem"
         conn.execute("INSERT INTO mail_seen (msgid, source_id, outcome) VALUES (?,?,?) "
-                     "ON CONFLICT(msgid) DO UPDATE SET outcome=excluded.outcome, seen_at=excluded.seen_at",
-                     (msgid, src["source_id"], outcome))
+                     "ON CONFLICT(msgid, source_id) DO UPDATE SET outcome=excluded.outcome, seen_at=excluded.seen_at",
+                     (msgid, sid, outcome))
     if latest and not dry_run:
         conn.execute("UPDATE statement_sources SET last_seen_at=max(coalesce(last_seen_at, ''), ?) "
-                     "WHERE source_id=?", (latest.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), src["source_id"]))
+                     "WHERE source_id=?", (latest.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), sid))
+
+
+def _take_attachments(conn, cfg, actor, src, box, uid, msgid, max_bytes, day, problem, result):
+    """Store every statement PDF in one email. Returns the email's outcome for mail_seen."""
+    msg = email.message_from_bytes(box.message(uid), policy=email.policy.default)
+    outcome, found, issues, total = "problem", False, 0, 0
+    for data, issue in _attachments(msg, max_bytes):
+        if issue:
+            problem(issue, day)
+            issues += 1
+            continue
+        total += len(data)
+        if total > MAX_EMAIL_PDF_BYTES:
+            problem(f"this email's PDFs are over {MAX_EMAIL_PDF_BYTES // (1024 * 1024)} MB in total; stopped", day)
+            return "problem"
+        found = True
+        res = _store_pdf(conn, cfg, src["account_id"], data, actor, src["source_id"], msgid)
+        if res["duplicate"]:
+            result["duplicates"] += 1
+            outcome = "duplicate" if outcome != "stored" else outcome
+        else:
+            result["new_statements"].append(res["statement_id"])
+            outcome = "stored"
+    if not found and not issues:
+        problem("no statement attachment", day)
+    return outcome

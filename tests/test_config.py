@@ -78,6 +78,41 @@ class SetValue(unittest.TestCase):
         config.set_value(self.home, "mailbox.folder", "INBOX")
         self.assertEqual(config.load(self.home).data["summarizer"]["batch_size"], 10)
 
+    def path(self):
+        return os.path.join(self.home, "config.local.toml")
+
+    def test_unicode_values_and_quoted_keys_stay_valid_toml(self):
+        with open(self.path(), "w") as f:
+            f.write('[banks."my bank"]\npdf_password_ref = "keychain:x"\n\n[[extra]]\nname = "a"\n')
+        config.set_value(self.home, "mailbox.folder", "Bank 📥 \"stmts\"")
+        data = config.load(self.home).data
+        self.assertEqual(data["mailbox"]["folder"], 'Bank 📥 "stmts"')
+        self.assertEqual(data["banks"]["my bank"]["pdf_password_ref"], "keychain:x")
+        self.assertEqual(data["extra"], [{"name": "a"}])
+
+    def test_values_toml_cannot_hold_are_refused_and_file_untouched(self):
+        config.set_value(self.home, "linker.confirm_at", "0.9")
+        before = open(self.path()).read()
+        for key, value in (("linker.confirm_at", "nan"), ("linker.confirm_at", "inf"),
+                           ("mailbox.folder", "INBOX\r\nA1 DELETE x"), ("mailbox.user", "a\x00b")):
+            with self.assertRaises(ValueError):
+                config.set_value(self.home, key, value)
+        self.assertEqual(open(self.path()).read(), before)
+
+    def test_existing_file_that_cannot_be_rewritten_safely_is_left_alone(self):
+        with open(self.path(), "w") as f:
+            f.write("[schedule]\nstart = 2026-01-01\n")
+        with self.assertRaises(ValueError):
+            config.set_value(self.home, "mailbox.folder", "INBOX")
+        self.assertIn("2026-01-01", open(self.path()).read())
+
+    def test_mailbox_host_only_known_providers(self):
+        config.set_value(self.home, "mailbox.host", "outlook.office365.com")
+        with self.assertRaises(ValueError) as cm:
+            config.set_value(self.home, "mailbox.host", "imap.evil.test")
+        self.assertIn("config.local.toml", str(cm.exception))
+        self.assertEqual(config.load(self.home).data["mailbox"]["host"], "outlook.office365.com")
+
     def test_only_known_keys_can_be_set(self):
         for key in ("mailbox.password", "linker.confirm_at.x", "banks.axis.password", "foo"):
             with self.assertRaises(ValueError, msg=key):
@@ -87,6 +122,8 @@ class SetValue(unittest.TestCase):
         with self.assertRaises(ValueError):
             config.set_value(self.home, "mailbox.password_ref", "hunter2")
 
-    def test_values_with_quotes_and_newlines_are_escaped(self):
-        config.set_value(self.home, "mailbox.folder", 'In"box\n[evil]')
-        self.assertEqual(config.load(self.home).data["mailbox"]["folder"], 'In"box\n[evil]')
+    def test_values_with_quotes_are_escaped_and_newlines_refused(self):
+        config.set_value(self.home, "mailbox.folder", 'In"box [evil] = 1')
+        self.assertEqual(config.load(self.home).data["mailbox"]["folder"], 'In"box [evil] = 1')
+        with self.assertRaises(ValueError):
+            config.set_value(self.home, "mailbox.folder", 'In"box\n[evil]')
