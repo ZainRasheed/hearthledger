@@ -33,6 +33,11 @@ class ResolveSecret(unittest.TestCase):
         self.assertEqual(calls[0][:3], ["security", "find-generic-password", "-s"])
         self.assertIn("hl-test", calls[0])
 
+    def test_service_names_that_look_like_options_are_refused(self):
+        for bad in ("keychain:-w", "keychain:a b", "keychain:x;rm", "keychain:" + "a" * 80):
+            with self.assertRaises(ValueError, msg=bad):
+                config.resolve_secret(bad, runner=lambda args: "never")
+
     def test_plain_values_are_refused(self):
         with self.assertRaises(ValueError):
             config.resolve_secret("hunter2")

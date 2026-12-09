@@ -17,6 +17,11 @@ class Accounts(unittest.TestCase):
         dump = "\n".join(self.conn.iterdump())
         self.assertNotIn("111122223333", dump)
 
+    def test_list_accounts_filters_by_user(self):
+        mine = {a["account_id"] for a in ledger.list_accounts(self.conn, self.h["ravi"])}
+        self.assertEqual(mine, {self.h["ravi_axis"]})
+        self.assertEqual(len(ledger.list_accounts(self.conn)), 3)
+
     def test_ids_are_random_not_derived(self):
         self.assertTrue(self.h["asha"].startswith("u_"))
         self.assertTrue(self.h["asha_axis"].startswith("acc_"))

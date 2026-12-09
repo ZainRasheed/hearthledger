@@ -7,8 +7,12 @@ keychain entry, resolved only at the moment it is needed and never logged or pri
 import copy
 from dataclasses import dataclass
 import os
+import re
 import subprocess
 import tomllib
+
+# Keychain service names: letters, digits, dot, underscore, dash; must not start like an option.
+_SERVICE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 CONFIG_FILE = "config.local.toml"
 
@@ -61,7 +65,11 @@ def load(home=None):
 
 
 def _security(args):
-    r = subprocess.run(args, capture_output=True, text=True, timeout=15)
+    """Run /usr/bin/security with an argv built by resolve_secret (no shell)."""
+    if args[:3] != ["security", "find-generic-password", "-s"] or not _SERVICE.match(args[3]):
+        raise ValueError("refusing unexpected keychain command")
+    r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", args[3], "-w"],
+                       capture_output=True, text=True, timeout=15, shell=False)
     if r.returncode != 0:
         raise SecretNotFound(args[3])
     return r.stdout
@@ -69,7 +77,9 @@ def _security(args):
 
 def resolve_secret(ref, runner=_security):
     """Resolve 'keychain:<service>' to its value. Anything else is refused."""
-    if not isinstance(ref, str) or not ref.startswith("keychain:") or len(ref) <= len("keychain:"):
+    if not isinstance(ref, str) or not ref.startswith("keychain:"):
         raise ValueError("secrets must be referenced as keychain:<service>")
     service = ref[len("keychain:"):]
+    if not _SERVICE.match(service):
+        raise ValueError("keychain service names may use letters, digits, '.', '_' and '-' only")
     return runner(["security", "find-generic-password", "-s", service, "-w"]).rstrip("\n")

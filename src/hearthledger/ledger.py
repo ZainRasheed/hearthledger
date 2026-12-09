@@ -67,12 +67,10 @@ def account_owner(conn, account_id):
 
 
 def list_accounts(conn, user_id=None):
-    q = ("SELECT a.account_id, a.user_id, u.display_name, a.bank_id, a.last4, a.label, a.kind "
-         "FROM bank_accounts a JOIN users u USING (user_id)")
-    args = ()
-    if user_id:
-        q, args = q + " WHERE a.user_id=?", (user_id,)
-    return [dict(r) for r in conn.execute(q + " ORDER BY u.display_name, a.bank_id", args)]
+    return [dict(r) for r in conn.execute(
+        "SELECT a.account_id, a.user_id, u.display_name, a.bank_id, a.last4, a.label, a.kind "
+        "FROM bank_accounts a JOIN users u USING (user_id) "
+        "WHERE (:u IS NULL OR a.user_id = :u) ORDER BY u.display_name, a.bank_id", {"u": user_id})]
 
 
 # ---------------------------------------------------------------- groups and sharing
