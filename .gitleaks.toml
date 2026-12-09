@@ -1,0 +1,61 @@
+# gitleaks config for this repo.
+# Default gitleaks rules (API keys, tokens, private keys...) plus rules for
+# Indian banking and personal identifiers. This is a PUBLIC repo: if one of
+# these fires, the value does not belong in git. See SECURITY.md.
+title = "hearthledger secret + PII rules"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "bank-account-number"
+description = "Bank account number next to an account label"
+regex = '''(?i)\b(?:a/c|acct|account)(?:\s*(?:no|number|num))?\.?\s*[:#=\-]?\s*['"]?(\d{9,18})\b'''
+secretGroup = 1
+keywords = ["a/c", "acct", "account"]
+
+[[rules]]
+id = "ifsc-code"
+description = "Indian bank IFSC code"
+regex = '''\b([A-Z]{4}0[A-Z0-9]{6})\b'''
+secretGroup = 1
+
+[[rules]]
+id = "pan-number"
+description = "Indian PAN number"
+regex = '''\b([A-Z]{3}[ABCFGHLJPT][A-Z][0-9]{4}[A-Z])\b'''
+secretGroup = 1
+
+[[rules]]
+id = "upi-handle"
+description = "UPI VPA (payment address)"
+regex = '''(?i)\b([a-z0-9.\-_]{2,64}@(?:ok(?:axis|hdfcbank|icici|sbi)|ybl|ibl|axl|paytm|upi|apl|yapl|axisbank|hdfcbank|icici|sbi|kotak|yesbank|idfcbank|idfcfirst|freecharge|jupiteraxis|slc|pt(?:hdfc|yes|axis|sbi)|waaxis|wahdfcbank|waicici|wasbi|airtel|indus|fbl|rbl|federal|naviaxis|superyes))\b'''
+secretGroup = 1
+keywords = ["@"]
+
+[[rules]]
+id = "indian-phone-number"
+description = "Indian mobile number"
+regex = '''(?i)(?:\+91[\s\-]?|(?:phone|mobile|mob|whatsapp|tel|contact)\W{0,4}(?:\+?91[\s\-]?)?)([6-9]\d{9})\b'''
+secretGroup = 1
+
+[[rules]]
+id = "email-address"
+description = "Personal email address (use example.com or a GitHub noreply address)"
+regex = '''\b([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b'''
+secretGroup = 1
+keywords = ["@"]
+
+  [[rules.allowlists]]
+  description = "Placeholder and no-reply addresses"
+  regexTarget = "secret"
+  regexes = [
+    '''@users\.noreply\.github\.com$''',
+    '''@example\.(?:com|org|net)$''',
+    '''^noreply@anthropic\.com$''',
+    '''^git@github\.com$''',
+  ]
+
+[[allowlists]]
+description = "This config file describes patterns, not values"
+paths = ['''^\.gitleaks\.toml$''']

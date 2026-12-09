@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Blocks a commit when staged changes contain secrets or personal/bank data.
+# Enable once per clone:  git config core.hooksPath scripts/hooks
+set -euo pipefail
+
+GITLEAKS="$(command -v gitleaks || true)"
+[ -z "$GITLEAKS" ] && [ -x "$HOME/.local/bin/gitleaks" ] && GITLEAKS="$HOME/.local/bin/gitleaks"
+if [ -z "$GITLEAKS" ]; then
+  echo "pre-commit: gitleaks is not installed, so this commit is blocked." >&2
+  echo "Install it (https://github.com/gitleaks/gitleaks/releases) and retry." >&2
+  exit 1
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+if ! "$GITLEAKS" git --pre-commit --staged --redact --no-banner -v \
+     --config "$ROOT/.gitleaks.toml" "$ROOT"; then
+  echo >&2
+  echo "pre-commit: blocked. The values above must not go into this public repo." >&2
+  echo "Move secrets to the macOS keychain and real data to ~/.hearthledger/ (see SECURITY.md)." >&2
+  exit 1
+fi

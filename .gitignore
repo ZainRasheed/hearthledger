@@ -1,0 +1,51 @@
+# This is a PUBLIC repo. Real data and secrets never live here: the ledger
+# database, statements and local config live in ~/.hearthledger/ (see SECURITY.md).
+# These patterns are a second line of defence.
+
+# Databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# Statements and exports
+*.pdf
+*.csv
+*.xls
+*.xlsx
+*.ofx
+*.qif
+*.zip
+statements/
+data/
+exports/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.local.*
+secrets/
+*.pem
+*.key
+*.p12
+credentials*.json
+token*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

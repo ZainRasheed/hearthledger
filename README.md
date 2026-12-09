@@ -1,0 +1,40 @@
+# HearthLedger
+
+A personal and household **ledger manager**. It collects bank statements, turns them into one clean
+ledger, and lets people share chosen accounts into groups.
+
+- A user has many bank accounts.
+- Users create and join groups, and choose which of their accounts are visible in each group.
+- Transactions are deduplicated, tagged and summarised. Transfers are linked: between a user's own
+  accounts, between users, and payments made on someone's behalf.
+
+The work is done by five local AI agents running on Hermes Agent with a local model. Their definitions live in the companion repo [hearthledger-agents](https://github.com/ZainRasheed/hearthledger-agents).
+
+| Agent | Job |
+|---|---|
+| Onboarder | Sets up users, accounts and groups; requests statements |
+| Postman | Sets up email access; downloads statements |
+| Blacksmith | Parses statements into the ledger; dedupes; links transfers |
+| Summarizer | Tags and summarises; asks users on WhatsApp when unsure |
+| Steward | Orchestrates the pipeline; monitors and rates every run |
+
+## Status
+
+| Phase | Scope | State |
+|---|---|---|
+| 0 | Repos and leak guardrails | in progress |
+| 1 | Requirements, data flow diagram, HLD, LLD | planned |
+| 2 | Ledger core: schema, CLI, tests | planned |
+| 3–7 | One agent per phase | planned |
+
+## Data and secrets
+
+Nothing personal is stored in this repo. See [SECURITY.md](SECURITY.md). After cloning:
+
+```bash
+git config core.hooksPath scripts/hooks
+```
+
+## License
+
+[MIT](LICENSE)
