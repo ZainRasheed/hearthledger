@@ -5,6 +5,7 @@ Every write records an actor: --actor, else $HEARTHLEDGER_ACTOR, else 'cli'.
 """
 
 import argparse
+import datetime
 import json
 import os
 import secrets
@@ -12,7 +13,8 @@ import sqlite3
 import sys
 import tomllib
 
-from . import config, db, ledger, linker, statements
+from . import config, db, ledger, linker, mail, statements
+from .dates import to_iso
 from .money import format_inr
 
 EXIT_OK, EXIT_ERROR, EXIT_ATTENTION = 0, 1, 2
@@ -69,6 +71,19 @@ def _parser():
     pa.add_argument("--statement"); pa.add_argument("--retry", action="store_true",
                                                     help="also retry parse_failed and unbalanced statements")
 
+    fe = sub.add_parser("fetch", help="download new statement emails (mailbox opened read-only)")
+    fe.add_argument("--account"); fe.add_argument("--since", help="YYYY-MM-DD; default: since last seen")
+    fe.add_argument("--recheck", action="store_true", help="look at emails already handled again")
+
+    mb = sub.add_parser("mailbox", help="mailbox setup").add_subparsers(dest="action", required=True)
+    m = mb.add_parser("check", help="log in and count matching statement emails; downloads nothing")
+    m.add_argument("--account"); m.add_argument("--since")
+
+    cf = sub.add_parser("config", help="local settings (~/.hearthledger/config.local.toml)")
+    cfs = cf.add_subparsers(dest="action", required=True)
+    c = cfs.add_parser("set"); c.add_argument("key"); c.add_argument("value")
+    cfs.add_parser("show")
+
     i = sub.add_parser("ingest", help="ingest parsed rows from a JSON file")
     i.add_argument("file"); i.add_argument("--account", required=True); i.add_argument("--statement")
 
@@ -102,9 +117,17 @@ def _init(cfg):
     return {"home": cfg.home, "database": cfg.db_path, "migrations_applied": applied}
 
 
+def _date_arg(value):
+    return datetime.date.fromisoformat(to_iso(value)) if value else None
+
+
 def _run(args, cfg):
     if args.cmd == "init":
         return _init(cfg)
+    if args.cmd == "config":
+        if args.action == "set":
+            return config.set_value(cfg.home, args.key, args.value)
+        return config.load(cfg.home).data
     if not os.path.exists(cfg.db_path):
         raise ledger.LedgerError(f"no database at {cfg.db_path}; run `hearthledger init` first")
     conn = db.connect(cfg.db_path)
@@ -149,6 +172,13 @@ def _dispatch(args, cfg, conn):
                                                subject_re=args.subject_re, cadence=args.cadence)}
     if c == "source" and a == "list":
         return {"sources": ledger.list_sources(conn)}
+    if c == "fetch":
+        return mail.fetch(conn, cfg, actor=act, account_id=args.account, since=_date_arg(args.since),
+                          recheck=args.recheck)
+    if c == "mailbox" and a == "check":
+        out = mail.fetch(conn, cfg, actor=act, account_id=args.account, since=_date_arg(args.since),
+                         dry_run=True)
+        return {"login": "ok" if out["sources"] else "not tried (no email sources)", **out}
     if c == "statement" and a == "add":
         return statements.add_statement(conn, cfg, args.account, args.file, actor=act,
                                         source_id=args.source, email_msgid=args.msgid)
@@ -214,6 +244,8 @@ def _needs_attention(args, result):
         return bool(result.get("rows"))
     if args.cmd == "parse":
         return result.get("failed", 0) > 0
+    if args.cmd == "fetch":
+        return bool(result.get("problems"))
     return False
 
 

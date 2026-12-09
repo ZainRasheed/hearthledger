@@ -329,6 +329,30 @@ and the batch continues. A `parsed` statement is never parsed again: an edited p
 wrapped lines differently and so produce new dedupe keys (§4) for the same transactions. Counterparties are created or reused by (kind, name, case-
 insensitive) and linked to each row.
 
+### 3.2 Fetching statement emails (Postman)
+
+`hearthledger fetch [--account A] [--since YYYY-MM-DD] [--recheck]` walks every `email_subscription`
+source:
+
+1. **Rules.** Sender domains and a subject regex come from the bank profile's `[email]` table; a
+   source's own `sender` / `subject_re` override them. The sender's parsed address must be in one of
+   the domains exactly or a subdomain (a sender at `axis.bank.in.evil.test` does not match).
+2. **Mailbox.** IMAP over TLS with the keychain password named by `mailbox.password_ref`. The folder
+   is selected **read-only** and messages are fetched with `BODY.PEEK`, so nothing is deleted,
+   moved or marked read.
+3. **Window.** First run: the last 400 days. Later: from 7 days before the source's `last_seen_at`.
+4. **Once per email.** Each handled email's Message-ID goes into `mail_seen` (`stored`, `duplicate`
+   or `problem`) and isn't processed again unless `--recheck`. Files are then deduplicated by hash in
+   the statement store (§3.1).
+5. **Attachments.** PDFs (must start with `%PDF-`) and PDFs inside ZIPs. Limits: 25 MB per file,
+   50 PDFs per zip. A password-protected zip, an oversized file, or a statement email with no PDF is
+   reported as a problem, and the command exits 2.
+6. **Output** lists statement ids and counts only: no addresses, subjects or message ids.
+
+`hearthledger mailbox check` logs in and counts matching emails without downloading.
+`hearthledger config set KEY VALUE` edits `config.local.toml` (mode 600) for a fixed list of keys;
+password settings accept only `keychain:<service>` names.
+
 ## 4. Dedupe
 
 ```
@@ -436,7 +460,9 @@ stateDiagram-v2
 | `user add`, `account add`, `group create`, `group join`, `group share`, `group unshare` | Onboarder | U1–U6 |
 | `source add`, `source list` | Onboarder | statement sources |
 | `ingest FILE --account A` | Blacksmith | insert parsed rows (JSON) with dedupe; all-or-nothing |
-| `fetch [--account] [--since]` | Postman | download new statements → `statements` (Phase 4) |
+| `fetch [--account] [--since] [--recheck]` | Postman | download new statement emails → `statements` (§3.2) |
+| `mailbox check [--account] [--since]` | Postman | log in, count matching emails, download nothing |
+| `config set KEY VALUE`, `config show` | Postman, Onboarder | local settings; secrets only as keychain names |
 | `statement add FILE --account A [--source] [--msgid]`, `statement list [--status]`, `statement layout S` | Postman, Blacksmith | private statement store (§3.1); listing never shows file paths; layout masks names and numbers |
 | `parse [--statement S] [--retry]` | Blacksmith | parse received statements → `transactions` (§3) |
 | `link [--days 60]` | Blacksmith | transfer linking (§5) |
@@ -450,7 +476,7 @@ stateDiagram-v2
 Every write command takes `--actor` (default: `$HEARTHLEDGER_ACTOR`, else `cli`).
 
 Exit `2` (needs attention): `link` created proposed links; `pending` returned rows; `parse` had a
-statement end `parse_failed` or `unbalanced`. Rows a user
+statement end `parse_failed` or `unbalanced`; `fetch` reported problems. Rows a user
 confirmed can only be changed by a user; a model batch touching one is rejected whole.
 
 ## 8. Gate scripts and ratings

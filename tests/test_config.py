@@ -52,3 +52,41 @@ class ResolveSecret(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SetValue(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+
+    def test_set_writes_private_file_and_round_trips(self):
+        config.set_value(self.home, "mailbox.user", "asha@example.com")
+        config.set_value(self.home, "mailbox.port", "993")
+        config.set_value(self.home, "banks.axis.pdf_password_ref", "keychain:my-axis")
+        path = os.path.join(self.home, "config.local.toml")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        cfg = config.load(self.home)
+        self.assertEqual(cfg.data["mailbox"]["user"], "asha@example.com")
+        self.assertEqual(cfg.data["mailbox"]["port"], 993)
+        self.assertEqual(cfg.data["banks"]["axis"]["pdf_password_ref"], "keychain:my-axis")
+        self.assertEqual(cfg.data["summarizer"]["batch_size"], 25)
+
+    def test_existing_values_are_kept(self):
+        with open(os.path.join(self.home, "config.local.toml"), "w") as f:
+            f.write('[summarizer]\nbatch_size = 10\n')
+        config.set_value(self.home, "mailbox.folder", "INBOX")
+        self.assertEqual(config.load(self.home).data["summarizer"]["batch_size"], 10)
+
+    def test_only_known_keys_can_be_set(self):
+        for key in ("mailbox.password", "linker.confirm_at.x", "banks.axis.password", "foo"):
+            with self.assertRaises(ValueError, msg=key):
+                config.set_value(self.home, key, "x")
+
+    def test_password_refs_must_be_keychain_refs(self):
+        with self.assertRaises(ValueError):
+            config.set_value(self.home, "mailbox.password_ref", "hunter2")
+
+    def test_values_with_quotes_and_newlines_are_escaped(self):
+        config.set_value(self.home, "mailbox.folder", 'In"box\n[evil]')
+        self.assertEqual(config.load(self.home).data["mailbox"]["folder"], 'In"box\n[evil]')
