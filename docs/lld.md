@@ -111,7 +111,7 @@ CREATE TABLE group_accounts (
 CREATE TABLE statement_sources (
   source_id   TEXT PRIMARY KEY,
   account_id  TEXT NOT NULL REFERENCES bank_accounts,
-  method      TEXT NOT NULL,                  -- email_subscription | email_on_demand | manual
+  method      TEXT NOT NULL,                  -- email_subscription | sms_request | manual_request
   sender      TEXT,                           -- e.g. bank statement sender address
   subject_re  TEXT,
   cadence     TEXT,                           -- monthly | weekly | on_demand

@@ -105,6 +105,6 @@ deterministic scripts (see [HLD](hld.md)).
 
 | # | Question | Where it's tracked |
 |---|---|---|
-| Q1 | How does the Onboarder trigger an N-day statement? | [research/statement-trigger.md](research/statement-trigger.md) |
+| Q1 | How does the Onboarder trigger an N-day statement? Proposed: monthly subscription + the bank's official SMS request (Axis), pending a manual test | [research/statement-trigger.md](research/statement-trigger.md) |
 | Q2 | Partial on-behalf payments (user 2 repays half): split rule? | [LLD §5.4](lld.md#54-on-behalf-payments) |
 | Q3 | WhatsApp: dedicated bot number vs the owner's own number? | [HLD §7](hld.md#7-open-decisions) |

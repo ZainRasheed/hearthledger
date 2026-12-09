@@ -179,7 +179,7 @@ Rules at the boundaries:
 
 | # | Decision | Options | Leaning |
 |---|---|---|---|
-| D1 | Statement trigger | e-statement subscription, on-demand request, Account Aggregator, netbanking automation | see [research](research/statement-trigger.md) |
+| D1 | Statement trigger | e-statement subscription, SMS request, WhatsApp, Account Aggregator, netbanking automation | monthly subscription + official SMS request (Axis first); see [research](research/statement-trigger.md) |
 | D2 | WhatsApp number | dedicated bot number (recommended by Hermes docs, lower ban risk) vs owner's number | dedicated |
 | D3 | Run schedule | daily vs on statement arrival (Postman polls mail, Steward reacts) | daily, revisit after Phase 4 |
 | D4 | Python tooling | system Python 3.9 vs `uv`-managed 3.12 | decide in Phase 2 |
