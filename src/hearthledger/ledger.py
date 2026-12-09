@@ -28,13 +28,16 @@ def _now(conn):
 @contextmanager
 def transaction(conn):
     """BEGIN/COMMIT, or a SAVEPOINT when already inside a transaction (so callers can nest)."""
+    # SQLite may already have rolled everything back (OR ROLLBACK, disk full, I/O error); then there
+    # is nothing to undo, and trying would hide the original error.
     if conn.in_transaction:
         conn.execute("SAVEPOINT nested")
         try:
             yield conn
         except BaseException:
-            conn.execute("ROLLBACK TO nested")
-            conn.execute("RELEASE nested")
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO nested")
+                conn.execute("RELEASE nested")
             raise
         conn.execute("RELEASE nested")
         return
@@ -42,7 +45,8 @@ def transaction(conn):
     try:
         yield conn
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
     conn.execute("COMMIT")
 

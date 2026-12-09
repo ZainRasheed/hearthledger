@@ -44,6 +44,27 @@ class AddStatement(StoreCase):
         self.assertEqual(self.conn.execute("SELECT count(*) FROM statements").fetchone()[0], 1)
 
 
+class StoreSafety(StoreCase):
+    def test_same_file_for_another_account_is_an_error(self):
+        self.add()
+        with self.assertRaises(statements.ledger.LedgerError):
+            statements.add_statement(self.conn, self.cfg, self.h["ravi_axis"], self.src, actor="test")
+
+    def test_failed_insert_leaves_no_file_behind(self):
+        with self.assertRaises(Exception):
+            statements.add_statement(self.conn, self.cfg, self.h["asha_axis"], self.src, actor="test",
+                                     source_id="no_such_source")
+        leftovers = [f for _, _, fs in os.walk(self.cfg.statements_dir) for f in fs]
+        self.assertEqual(leftovers, [])
+
+    def test_recorded_hash_is_of_the_stored_bytes(self):
+        import hashlib
+        res = self.add()
+        row = self.conn.execute("SELECT file_path, file_sha256 FROM statements").fetchone()
+        with open(row["file_path"], "rb") as f:
+            self.assertEqual(hashlib.sha256(f.read()).hexdigest(), row["file_sha256"])
+
+
 class ParseStatement(StoreCase):
     def parse(self, pages, sid=None, **kw):
         sid = sid or self.add()["statement_id"]
@@ -124,6 +145,41 @@ class ParseStatement(StoreCase):
         statements.parse_statement(self.conn, self.cfg, sid, actor="test", extractor=extractor,
                                    secret_resolver=lambda ref: refs.append(ref) or "x")
         self.assertEqual(refs, ["keychain:my-axis"])
+
+    def test_unexpected_error_marks_parse_failed_and_the_batch_continues(self):
+        first = self.add()["statement_id"]
+        other = os.path.join(self.cfg.home, "second.pdf")
+        with open(other, "wb") as f:
+            f.write(b"%PDF-1.4 another")
+        statements.add_statement(self.conn, self.cfg, self.h["asha_axis"], other, actor="test")
+
+        def extractor(path, password=None):
+            if path.endswith(self.conn.execute("SELECT file_path FROM statements WHERE statement_id=?",
+                                               (first,)).fetchone()[0][-10:]):
+                raise RuntimeError("Tea Stall 40.00")
+            return axis_pages(ROWS_P1, ROWS_P2)
+
+        results = {r["statement_id"]: r for r in
+                   statements.parse_pending(self.conn, self.cfg, actor="test", extractor=extractor)}
+        self.assertEqual(results[first]["status"], "parse_failed")
+        self.assertIn("RuntimeError", results[first]["detail"])
+        self.assertNotIn("Tea", results[first]["detail"])
+        self.assertEqual(sorted(r["status"] for r in results.values()), ["parse_failed", "parsed"])
+
+    def test_parsed_statement_is_not_parsed_again(self):
+        sid = self.add()["statement_id"]
+        self.parse(axis_pages(ROWS_P1, ROWS_P2), sid=sid)
+        with self.assertRaises(statements.ledger.LedgerError):
+            self.parse(axis_pages(ROWS_P1, ROWS_P2), sid=sid)
+
+    def test_statement_for_another_account_number_is_rejected(self):
+        pages = axis_pages(ROWS_P1, ROWS_P2)
+        pages[0].text = pages[0].text.replace("XXXXXXXX0001", "XXXXXXXX0009")
+        res = self.parse(pages)
+        self.assertEqual(res["status"], "parse_failed")
+        self.assertIn("account", res["detail"])
+        self.assertNotIn("0009", res["detail"])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM transactions").fetchone()[0], 0)
 
     def test_parse_pending_skips_failed_unless_retry(self):
         bad = self.add()["statement_id"]
