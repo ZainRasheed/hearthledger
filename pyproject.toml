@@ -1,0 +1,20 @@
+[project]
+name = "hearthledger"
+version = "0.1.0"
+description = "Ledger manager: bank statements in, clean shared ledger out"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = []          # the ledger core is standard library only
+
+[project.scripts]
+hearthledger = "hearthledger.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hearthledger = ["db/migrations/*.sql"]

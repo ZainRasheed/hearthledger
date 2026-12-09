@@ -143,7 +143,7 @@ Every write goes through the core CLI and records `actor` (agent or user) and ti
 
 - One Mac. Hermes gateway serves all five profiles. LM Studio serves Qwen 4 (128K context, one
   parallel slot).
-- Data: `~/.hearthledger/` (database, statements, `config.local.yaml`). Outside every git repo.
+- Data: `~/.hearthledger/` (database, statements, `config.local.toml`). Outside every git repo.
 - Secrets: macOS keychain. The config holds keychain service names, never values.
 - Code: `~/code/hearthledger` and `~/code/hearthledger-agents`, both public on GitHub.
 
@@ -182,7 +182,7 @@ Rules at the boundaries:
 | D1 | Statement trigger | e-statement subscription, SMS request, WhatsApp, Account Aggregator, netbanking automation | monthly subscription + official SMS request (Axis first); see [research](research/statement-trigger.md) |
 | D2 | WhatsApp number | dedicated bot number (recommended by Hermes docs, lower ban risk) vs owner's number | dedicated |
 | D3 | Run schedule | daily vs on statement arrival (Postman polls mail, Steward reacts) | daily, revisit after Phase 4 |
-| D4 | Python tooling | system Python 3.9 vs `uv`-managed 3.12 | decide in Phase 2 |
+| D4 | Python tooling | **decided (Phase 2):** ledger core is standard-library only, Python ≥ 3.11; locally a venv at `~/.hearthledger/venv` on Hermes's bundled Python 3.14 | done |
 
 ## 8. Phases
 

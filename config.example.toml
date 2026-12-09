@@ -1,0 +1,23 @@
+# Copy to ~/.hearthledger/config.local.toml and edit. That copy is never committed.
+# Secrets are never written here: "keychain:<service>" names a macOS keychain entry.
+
+[mailbox]
+host = "imap.gmail.com"
+user = "you@example.com"
+password_ref = "keychain:hearthledger-mailbox"
+
+[banks.axis]
+pdf_password_ref = "keychain:hearthledger-axis-pdf"
+
+[schedule]
+daily_at = "09:00"
+
+[summarizer]
+batch_size = 25
+ask_below_confidence = 0.6
+
+[linker]
+window_days = 60
+max_day_gap = 2
+confirm_at = 0.8
+propose_at = 0.5

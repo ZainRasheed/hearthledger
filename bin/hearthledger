@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Run the ledger CLI from this checkout with the local venv (no install step needed).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY="${HEARTHLEDGER_PYTHON:-$HOME/.hearthledger/venv/bin/python}"
+[ -x "$PY" ] || PY="$(command -v python3)"
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m hearthledger "$@"

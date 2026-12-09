@@ -23,9 +23,20 @@ The work is done by five local AI agents running on Hermes Agent with a local mo
 | Phase | Scope | State |
 |---|---|---|
 | 0 | Repos and leak guardrails | done |
-| 1 | Requirements, data flow diagram, HLD, LLD ([docs](docs/)) | in review |
-| 2 | Ledger core: schema, CLI, tests | planned |
+| 1 | Requirements, data flow diagram, HLD, LLD ([docs](docs/)) | done |
+| 2 | Ledger core: schema, CLI, tests | in review |
 | 3–7 | One agent per phase | planned |
+
+## Development
+
+The ledger core uses only the Python standard library (Python 3.11 or newer).
+
+```bash
+git config core.hooksPath scripts/hooks              # leak check on every commit
+PYTHONPATH=src python3 -W error -m unittest discover -s tests -t .
+bin/hearthledger init                                # creates ~/.hearthledger (private)
+bin/hearthledger --help
+```
 
 ## Data and secrets
 
