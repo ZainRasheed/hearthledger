@@ -323,3 +323,51 @@ class ImapMailboxIsReadOnly(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Connect(unittest.TestCase):
+    """IPv6 that silently times out must not cost minutes: IPv4 first, short per-address timeout."""
+
+    def setUp(self):
+        import socket
+        self.socket = socket
+        self.tried = []
+        test = self
+
+        class FakeSock:
+            def __init__(self, family, kind, proto=0):
+                self.family, self.timeouts = family, []
+
+            def settimeout(self, t):
+                self.timeouts.append(t)
+
+            def connect(self, addr):
+                test.tried.append((self.family, self.timeouts[-1]))
+                if addr[0] in test.dead:
+                    raise socket.timeout("timed out")
+
+            def close(self):
+                pass
+
+        self.FakeSock = FakeSock
+
+    def resolver(self, host, port, family=0, type=0):
+        s = self.socket
+        return [(s.AF_INET6, s.SOCK_STREAM, 6, "", ("2001:db8::1", port, 0, 0)),
+                (s.AF_INET, s.SOCK_STREAM, 6, "", ("192.0.2.1", port))]
+
+    def test_ipv4_is_tried_first_with_a_short_timeout(self):
+        self.dead = set()
+        sock = mail._connect("imap.example.com", 993, 60, resolver=self.resolver, socket_factory=self.FakeSock)
+        self.assertEqual(self.tried, [(self.socket.AF_INET, mail.CONNECT_TIMEOUT)])
+        self.assertEqual(sock.timeouts[-1], 60)
+
+    def test_falls_back_to_ipv6_when_ipv4_fails(self):
+        self.dead = {"192.0.2.1"}
+        mail._connect("imap.example.com", 993, 60, resolver=self.resolver, socket_factory=self.FakeSock)
+        self.assertEqual([f for f, _ in self.tried], [self.socket.AF_INET, self.socket.AF_INET6])
+
+    def test_all_addresses_failing_raises_oserror(self):
+        self.dead = {"192.0.2.1", "2001:db8::1"}
+        with self.assertRaises(OSError):
+            mail._connect("imap.example.com", 993, 60, resolver=self.resolver, socket_factory=self.FakeSock)

@@ -13,6 +13,7 @@ import imaplib
 import io
 import os
 import re
+import socket
 import ssl
 import tempfile
 import zipfile
@@ -30,10 +31,35 @@ _SEARCH_TOKEN = re.compile(r"^[A-Za-z0-9._@+-]+$")
 _SUBJECT_WORDS = re.compile(r"^[A-Za-z0-9 ._:-]{1,64}$")
 _UID = re.compile(rb"UID (\d+)")
 HEADER_BATCH = 200
+CONNECT_TIMEOUT = 10                # per address; a dead IPv6 route must not cost a minute each
 
 
 class MailboxError(ledger.LedgerError):
     """Mailbox can't be used (config, keychain, login, network). Message is safe to show."""
+
+
+def _connect(host, port, timeout, resolver=socket.getaddrinfo, socket_factory=socket.socket):
+    """Connect trying IPv4 addresses before IPv6, each with a short connect timeout."""
+    addrs = resolver(host, port, 0, socket.SOCK_STREAM)
+    addrs = sorted(addrs, key=lambda a: a[0] != socket.AF_INET)
+    last = OSError(f"no addresses for {host}")
+    for family, kind, proto, _, addr in addrs:
+        sock = socket_factory(family, kind, proto)
+        try:
+            sock.settimeout(min(CONNECT_TIMEOUT, timeout))
+            sock.connect(addr)
+            sock.settimeout(timeout)
+            return sock
+        except OSError as e:
+            last = e
+            sock.close()
+    raise last
+
+
+class _IMAP4_SSL(imaplib.IMAP4_SSL):
+    def _create_socket(self, timeout):
+        sock = _connect(self.host, self.port, timeout if timeout is not None else 60)
+        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
 
 
 class ImapMailbox:
@@ -93,7 +119,7 @@ class ImapMailbox:
             pass
 
 
-def open_mailbox(cfg, secret_resolver=resolve_secret, imap_class=imaplib.IMAP4_SSL):
+def open_mailbox(cfg, secret_resolver=resolve_secret, imap_class=_IMAP4_SSL):
     mb = cfg.data["mailbox"]
     if not mb.get("user"):
         raise MailboxError("no mailbox user configured: run `hearthledger config set mailbox.user <address>`")
