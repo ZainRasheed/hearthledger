@@ -290,9 +290,16 @@ balance = ["balance"]
 5. Narration is split into channel, reference and counterparty by the shared **rail rules** in
    `src/hearthledger/rails.toml` (UPI, IMPS, NEFT, RTGS, ACH, ATM, card, interest, charges). Narration
    formats follow the payment rail more than the bank, so most new banks need no new rule.
-6. **Checks.** Every row's balance must equal the previous balance plus the amount, and opening plus all
-   rows must equal the closing balance. Any mismatch marks the statement `unbalanced` and names the row.
-   Nothing is ingested from a statement that fails.
+6. **Checks.** The running balance starts from the statement's opening balance and carries across
+   rows that print no balance; every printed balance must match it, and opening plus all rows must
+   equal the closing balance. A profile that names an opening/closing row must find it. A dated
+   table after the header that isn't a continuation (different width, no header) fails the
+   statement rather than being skipped. Any mismatch marks the statement `unbalanced` or
+   `parse_failed`; nothing is ingested from a statement that fails.
+7. **Account check.** If the profile has `[account] regex`, the printed account number's last 4
+   characters must equal the account's `last4`, so a statement added under the wrong account fails.
+8. **Messages** in `status_detail` name row numbers, dates and profile keys only — never narration,
+   names or amounts — because they reach agents and their deliveries.
 
 ```python
 @dataclass
@@ -313,9 +320,13 @@ a small Python hook named in its profile. None needs one so far.
 
 `hearthledger statement add FILE --account ID` hashes the file (sha256), copies it to
 `~/.hearthledger/statements/<bank>/<account_id>/<sha[:16]>.pdf` (folders 700, file 600) and records it
-as `received`. The same file twice returns the first statement with `duplicate: true`.
+as `received`. The same file twice returns the first statement with `duplicate: true`; the same file
+under a different account is an error. The hash is of the stored bytes, and the row is written before
+the file gets its final name, so a failure leaves no orphan.
 `hearthledger parse` parses every `received` statement (`--retry` also retries `parse_failed` and
-`unbalanced`) and exits 2 if any failed. Counterparties are created or reused by (kind, name, case-
+`unbalanced`) and exits 2 if any failed. An unexpected error marks only that statement `parse_failed`
+and the batch continues. A `parsed` statement is never parsed again: an edited profile could join
+wrapped lines differently and so produce new dedupe keys (§4) for the same transactions. Counterparties are created or reused by (kind, name, case-
 insensitive) and linked to each row.
 
 ## 4. Dedupe
