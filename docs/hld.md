@@ -80,7 +80,7 @@ flowchart LR
 |---|---|---|
 | Postman | `hearthledger fetch` | login or network fails; a problem email (failed sender authentication, no PDF, locked zip, matches two accounts, unreadable) |
 | Blacksmith | `hearthledger parse` | zero rows, statement doesn't balance, unknown layout |
-| Summarizer | always uses the model, in batches of 20–30 rows | (always) |
+| Summarizer | `hearthledger tag auto` (rules and history first); `ask compose` sends questions without the model | rows left untagged; a question batch couldn't be sent |
 | Steward | `hearthledger health` | any stage failed or rated poorly |
 | Onboarder | conversation only | user talks to it |
 
