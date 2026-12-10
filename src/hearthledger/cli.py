@@ -13,7 +13,7 @@ import sqlite3
 import sys
 import tomllib
 
-from . import config, db, ledger, linker, mail, statements
+from . import config, db, ledger, linker, mail, money, statements, summarizer
 from .dates import to_iso
 from .money import format_inr
 
@@ -90,7 +90,26 @@ def _parser():
     l = sub.add_parser("link", help="link transfers between ledger accounts")
     l.add_argument("--today"); l.add_argument("--days", type=int)
 
-    pe = sub.add_parser("pending", help="rows waiting for tags"); pe.add_argument("--limit", type=int)
+    pe = sub.add_parser("pending", help="rows waiting for tags, with counterparty history")
+    pe.add_argument("--limit", type=int)
+    tg = sub.add_parser("tag").add_subparsers(dest="action", required=True)
+    tg.add_parser("auto", help="tag rows that bank rails or counterparty history settle (no model)")
+    ask = sub.add_parser("ask", help="batched questions to users").add_subparsers(dest="action", required=True)
+    q = ask.add_parser("compose", help="gather one numbered message for a user")
+    q.add_argument("--user", required=True); q.add_argument("--max", type=int, default=10)
+    q = ask.add_parser("answer", help="record a user's answer to one item")
+    q.add_argument("--batch", required=True); q.add_argument("--item", type=int, required=True)
+    q.add_argument("--tags", help="comma-separated category tags"); q.add_argument("--summary")
+    q.add_argument("--keep", action="store_true", help="the guess was right")
+    yn = q.add_mutually_exclusive_group(); yn.add_argument("--yes", action="store_true")
+    yn.add_argument("--no", action="store_true")
+    q.add_argument("--amount", help="on-behalf: the rupee amount it covered"); q.add_argument("--text")
+    q = ask.add_parser("list"); q.add_argument("--open", action="store_true")
+    q = ask.add_parser("show"); q.add_argument("batch")
+    q = ask.add_parser("cancel", help="withdraw a batch nobody answered"); q.add_argument("batch")
+    rp = sub.add_parser("report", help="numbers for a month's summary")
+    rp.add_argument("--month", required=True)
+    who = rp.add_mutually_exclusive_group(); who.add_argument("--group"); who.add_argument("--user")
     ap = sub.add_parser("apply", help="apply a tag/summary batch from a JSON file"); ap.add_argument("file")
 
     sp = sub.add_parser("spend", help="effective spend and income")
@@ -210,7 +229,29 @@ def _dispatch(args, cfg, conn):
                            max_day_gap=lk["max_day_gap"], confirm_at=lk["confirm_at"],
                            propose_at=lk["propose_at"], actor=act)
     if c == "pending":
-        return {"rows": ledger.pending(conn, limit=args.limit or cfg.data["summarizer"]["batch_size"])}
+        return {"rows": summarizer.pending_with_hints(conn, limit=args.limit or cfg.data["summarizer"]["batch_size"])}
+    if c == "tag" and a == "auto":
+        return summarizer.auto_tag(conn, actor=act)
+    if c == "ask" and a == "compose":
+        q = summarizer.compose(conn, args.user, actor=act, max_items=args.max,
+                               ask_below=cfg.data["summarizer"]["ask_below_confidence"])
+        return q or {"batch_id": None}
+    if c == "ask" and a == "answer":
+        share = money.parse_amount(args.amount) if args.amount else None
+        if args.amount and (share is None or share <= 0):
+            raise ValueError("--amount must be a positive rupee amount")
+        tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
+        return summarizer.answer(conn, args.batch, args.item, actor=act, tags=tags, summary=args.summary,
+                                 keep=args.keep, yes=True if args.yes else False if args.no else None,
+                                 share_minor=share, text=args.text)
+    if c == "ask" and a == "list":
+        return {"batches": summarizer.list_batches(conn, open_only=args.open)}
+    if c == "ask" and a == "cancel":
+        return summarizer.cancel(conn, args.batch, actor=act)
+    if c == "ask" and a == "show":
+        return summarizer.show_batch(conn, args.batch)
+    if c == "report":
+        return summarizer.report(conn, args.month, user_id=args.user, group_id=args.group)
     if c == "apply":
         items = ledger.load_batch(args.file)
         ledger.apply_batch(conn, items, actor=act)
@@ -248,6 +289,8 @@ def _needs_attention(args, result):
         return result.get("failed", 0) > 0
     if args.cmd == "fetch":
         return bool(result.get("problems"))
+    if args.cmd == "tag":
+        return result.get("left", 0) > 0
     return False
 
 

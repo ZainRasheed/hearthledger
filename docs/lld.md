@@ -435,9 +435,9 @@ tag. Linked rows are excluded from spend and income totals.
 Example: user 1 pays shop A ₹1,200 (`p`); two days later user 2 sends user 1 ₹1,200 (`o` → `i`).
 
 1. The pair `o → i` is linked as `user_to_user`.
-2. The Summarizer proposes an `on_behalf` link when a `user_to_user` credit to user 1 follows (≤ 30 days)
-   a merchant debit by user 1 whose amount is ≥ the transfer. Narration words like "split", "share",
-   "for dinner" raise confidence.
+2. The Summarizer asks about an `on_behalf` link when a `user_to_user` credit to user 1 follows
+   (≤ 30 days) a merchant debit by user 1 whose amount is ≥ the transfer. §5.5 says how the debit is
+   picked.
 3. **Never auto-confirmed.** The Summarizer asks: "Was user 2's ₹1,200 on 12 Nov for Shop A
    (₹1,200, 10 Nov)?" A yes creates the link with `paid_tx_id = p`, `share_minor = 1200_00`.
 4. Partial repayment (Q2): `share_minor` = transfer amount by default; the user may answer with another
@@ -448,6 +448,58 @@ Effective spend (view `v_effective_spend`):
 - user 1 bears `p.amount − share_minor`;
 - user 2 bears `share_minor`, under p's tag and merchant;
 - the transfer `o/i` counts as neither spend nor income.
+
+### 5.5 Tagging, questions and the period report (Summarizer)
+
+**Without the model** (`tag auto`, run first):
+- **Rules.** The bank rail settles the tag:
+
+  | Rail | Direction | Tag | Confidence |
+  |---|---|---|---|
+  | interest | credit | `income` | 0.95 |
+  | charge | debit | `fees` | 0.95 |
+  | atm | debit | `cash` | 0.95 |
+
+- **History.** Only earlier rows of the **same counterparty and direction** count, and transfer
+  rows are left out. Two cases settle a tag:
+  - A user confirmed the counterparty's tag before: confidence 0.9, and its summary is copied.
+  - At least 3 earlier rows exist, all with the same tags, and none below 0.6: confidence 0.75.
+  - Anything mixed is left for the model.
+- Answers from users become history, so the same counterparty is never asked twice.
+
+**With the model.** `pending` gives each row's counterparty and its earlier tags and last summary.
+The model returns a batch for `apply`: tags from the vocabulary, a summary of 8 words or fewer, a
+confidence and a reason.
+
+**Questions** (`ask compose --user U`). These go into one numbered message, at most 10 items, about
+the user's own accounts only, in this order:
+1. Proposed transfer links: yes/no.
+2. On-behalf candidates (§5.4). For each confirmed `user_to_user` credit, take the best debit by the
+   same user in the 30 days before it. It must be at least the transfer amount and paid to a merchant
+   or unknown counterparty. The closest amount wins, then the closest date. The answer is yes, no, or
+   the amount it covered. Each transfer is asked about only once.
+3. Model guesses below `summarizer.ask_below_confidence`, which defaults to 0.6.
+
+Each item stores the line that was shown. Asked rows go to `state=asked`. The message shows the date,
+the amount, the counterparty name and the account as `label ••last4`. It never shows raw narration
+or full numbers.
+
+**Answers** (`ask answer --batch B --item N` with `--tags`/`--summary`, `--keep`, `--yes`/`--no`
+and `--amount`):
+- They are applied as `source=user`, and the row becomes `confirmed`.
+- The model's earlier guesses are marked `kept` or `corrected`. The Steward rates tag accuracy
+  from this.
+- Each item can be answered once.
+- `ask cancel B` withdraws a batch nobody answered, for example one that couldn't be sent.
+
+**Period report** (`report --month YYYY-MM [--user|--group]`) gives:
+- spend by tag, using effective spend (§5.4);
+- income;
+- the previous month's spend by tag;
+- the 5 biggest spends;
+- row counts by state.
+
+The agent writes the prose from these numbers.
 
 ## 6. State machines
 
@@ -493,9 +545,11 @@ stateDiagram-v2
 | `statement add FILE --account A [--source] [--msgid]`, `statement list [--status]`, `statement layout S` | Postman, Blacksmith | private statement store (§3.1); listing never shows file paths; layout masks names and numbers |
 | `parse [--statement S] [--retry]` | Blacksmith | parse received statements → `transactions` (§3) |
 | `link [--days 60]` | Blacksmith | transfer linking (§5) |
-| `pending --limit N` | Summarizer | untagged / unsummarised rows, with history hints |
-| `apply --file batch.json` | Summarizer | tags, summaries, assumptions in one transaction |
-| `ask record`, `ask answer` | Summarizer | questions table |
+| `tag auto` | Summarizer | tag rows that rules or history settle, no model (§5.5); exit 2 if rows are left |
+| `pending --limit N` | Summarizer | untagged rows with counterparty history hints |
+| `apply FILE` | Summarizer | tags, summaries, assumptions in one transaction |
+| `ask compose --user U`, `ask answer`, `ask list [--open]`, `ask show B`, `ask cancel B` | Summarizer | batched questions (§5.5) |
+| `report --month YYYY-MM [--user\|--group]` | Summarizer | numbers for the month's summary |
 | `health` | Steward | stuck statements, failed stages, overdue sources |
 | `run start`, `run stage`, `run finish`, `run rate` | Steward, gates | runs and stage_runs |
 | `spend [--group G \| --user U] [--from] [--to]` | anyone | effective spend and income by user and tag (§5.4) |

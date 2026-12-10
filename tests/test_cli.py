@@ -234,18 +234,24 @@ class MailCommands(CliCase):
 class AutoMigrate(CliCase):
     def test_commands_apply_pending_migrations_first(self):
         import sqlite3
+        from hearthledger import db
         self.ok("init")
         path = os.path.join(self.home, "ledger.db")
-        conn = sqlite3.connect(path)
-        conn.execute("DROP TABLE mail_seen")
-        conn.execute("DELETE FROM schema_version WHERE version = 4")
+        os.remove(path)
+        conn = sqlite3.connect(path)                       # a database left at version 3
+        conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL)")
+        for version, sql in db._migrations():
+            if version <= 3:
+                conn.executescript(sql)
+                conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
         conn.commit()
         conn.close()
         self.ok("user", "list")
         conn = sqlite3.connect(path)
         self.addCleanup(conn.close)
         self.assertTrue(conn.execute("SELECT name FROM sqlite_master WHERE name='mail_seen'").fetchone())
-
+        self.assertEqual(conn.execute("SELECT max(version) FROM schema_version").fetchone()[0],
+                         max(v for v, _ in db._migrations()))
 
 class UnexpectedErrors(CliCase):
     def test_unexpected_exception_is_json_without_its_text(self):
@@ -255,3 +261,59 @@ class UnexpectedErrors(CliCase):
         self.assertEqual(code, 1)
         self.assertIn("RuntimeError", data["error"])
         self.assertNotIn("detail from an email", data["error"])
+
+
+class SummarizerCommands(Flow):
+    def ingest(self, *rows):
+        path = os.path.join(self.tmp, "rows.json")
+        with open(path, "w") as f:
+            json.dump({"rows": list(rows)}, f)
+        self.ok("ingest", path, "--account", self.acc)
+
+    def apply(self, items):
+        path = os.path.join(self.tmp, "batch.json")
+        with open(path, "w") as f:
+            json.dump({"items": items}, f)
+        self.ok("apply", path)
+
+    def test_tag_auto_then_pending_with_hints(self):
+        self.ingest({"tx_date": "01-11-2026", "amount": "12.00", "narration": "Int.Pd", "channel": "interest"},
+                    {"tx_date": "02-11-2026", "amount": "-40.00", "narration": "UPI/Tea"})
+        code, data = self.run_cli("tag", "auto")
+        self.assertEqual((code, data), (2, {"rule": 1, "history": 0, "left": 1}))   # rows left: wake the model
+        code, data = self.run_cli("pending")
+        self.assertEqual(code, 2)
+        [row] = data["rows"]
+        self.assertEqual((row["amount"], row["history"]["tags"]), ("-40.00", {}))
+
+    def test_ask_compose_answer_list_show(self):
+        self.ingest({"tx_date": "02-11-2026", "amount": "-40.00", "narration": "UPI/Tea"})
+        code, data = self.run_cli("pending")
+        tx = data["rows"][0]["tx_id"]
+        self.apply([{"tx_id": tx, "tags": ["other"], "source": "model", "confidence": 0.2}])
+        q = self.ok("ask", "compose", "--user", self.asha)
+        self.assertEqual(q["items"][0]["tx_id"], tx)
+        self.assertIn("1.", q["text"])
+        self.assertEqual(self.ok("ask", "compose", "--user", self.asha), {"batch_id": None})
+        [b] = self.ok("ask", "list", "--open")["batches"]
+        self.assertEqual(b["batch_id"], q["batch_id"])
+        shown = self.ok("ask", "show", q["batch_id"])
+        self.assertIn("Guess", shown["items"][0]["line"])
+        self.ok("ask", "answer", "--batch", q["batch_id"], "--item", "1", "--tags", "dining",
+                "--summary", "Tea", "--text", "1 dining tea")
+        self.assertEqual(self.ok("ask", "list", "--open")["batches"], [])
+        code, data = self.run_cli("ask", "cancel", q["batch_id"])
+        self.assertEqual(code, 1)
+        code, data = self.run_cli("ask", "answer", "--batch", q["batch_id"], "--item", "1", "--keep")
+        self.assertEqual(code, 1)
+
+    def test_answer_amount_is_parsed_as_rupees(self):
+        code, data = self.run_cli("ask", "answer", "--batch", "q_x", "--item", "1", "--yes", "--amount", "abc")
+        self.assertEqual(code, 1)
+
+    def test_report_month(self):
+        self.ingest({"tx_date": "02-11-2026", "amount": "-40.00", "narration": "UPI/Tea"})
+        r = self.ok("report", "--month", "2026-11", "--user", self.asha)
+        self.assertEqual(r["spend_by_tag"], {"untagged": 4000})
+        code, data = self.run_cli("report", "--month", "Nov")
+        self.assertEqual(code, 1)
