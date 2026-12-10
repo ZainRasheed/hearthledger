@@ -18,7 +18,10 @@ a running balance — which is what Indian banks' PDF and e-statements look like
    - `amount_style`: `split` for separate withdrawal/deposit columns, `signed` for one amount column
      (with an optional Dr/Cr column named `drcr`);
    - `opening_row` / `closing_row`: how the statement labels its opening and closing balances;
-   - `password_ref`: `keychain:hearthledger-<bank>-pdf`.
+   - `password_ref`: `keychain:hearthledger-<bank>-pdf`;
+   - `[email]`: `sender_domains` (the domain statement emails come from) and `subject_regex`, so the
+     Postman can find them;
+   - `[account] regex`: where the statement prints the account number (only its last 4 are used).
 5. **Add the bank and account** if they don't exist: `hearthledger account add --bank <bank_id> ...`
    (the five common Indian banks are already seeded).
 6. **Try it:** `hearthledger statement add FILE --account <id>` then `hearthledger parse`.

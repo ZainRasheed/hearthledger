@@ -42,8 +42,12 @@ def migrate(conn):
     for version, sql in _migrations():
         if version <= current:
             continue
-        conn.execute("BEGIN")
-        try:
+        conn.execute("BEGIN IMMEDIATE")         # take the write lock, then re-check: another process
+        try:                                    # may have applied it since we read `current`
+            done = conn.execute("SELECT coalesce(max(version), 0) FROM schema_version").fetchone()[0]
+            if version <= done:
+                conn.execute("COMMIT")
+                continue
             for stmt in _split(sql):
                 conn.execute(stmt)
             conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))

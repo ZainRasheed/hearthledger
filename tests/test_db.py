@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from hearthledger import db
 
@@ -40,6 +41,13 @@ class Migrate(unittest.TestCase):
         tags = {r["tag"]: r["kind"] for r in conn.execute("SELECT tag, kind FROM tags")}
         self.assertEqual(tags["groceries"], "category")
         self.assertEqual(tags["transfer:self"], "system")
+
+    def test_a_stale_version_read_does_not_reapply_migrations(self):
+        # Another process may finish migrating between our version check and our transaction.
+        conn = db.connect(":memory:")
+        db.migrate(conn)
+        with mock.patch.object(db, "schema_version", return_value=3):
+            self.assertEqual(db.migrate(conn), [])
 
     def test_file_database_uses_wal(self):
         with tempfile.TemporaryDirectory() as d:

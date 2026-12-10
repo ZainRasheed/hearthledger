@@ -329,6 +329,57 @@ and the batch continues. A `parsed` statement is never parsed again: an edited p
 wrapped lines differently and so produce new dedupe keys (§4) for the same transactions. Counterparties are created or reused by (kind, name, case-
 insensitive) and linked to each row.
 
+### 3.2 Fetching statement emails (Postman)
+
+`hearthledger fetch [--account A] [--since YYYY-MM-DD] [--recheck]` walks every `email_subscription`
+source:
+
+1. **Rules.** Sender domains, a subject regex and plain subject words (`subject_search`) come from
+   the bank profile's `[email]` table. A source's own `sender` (a domain or a full address) and
+   `subject_re` override them. The sender's parsed address must be in one of the domains exactly or
+   a subdomain (a sender at `axis.bank.in.evil.test` does not match).
+2. **Sender authentication.** The `From` header can be forged, so the email must also pass DKIM or
+   DMARC for one of those domains. Only the **topmost** `Authentication-Results` header is trusted,
+   because the receiving server adds it last. It must come from `mailbox.authserv_id`, which defaults
+   to `mx.google.com` for Gmail. A failure is reported as a problem and the email is ignored.
+3. **One account per email.** If an email matches the rules of more than one source (two accounts at
+   one bank sharing a mailbox), nothing is stored and a problem asks for a `--subject-re` per source.
+4. **Mailbox.** IMAP over TLS, connecting over IPv4 first with 10 s per address. The password comes
+   from the keychain entry named by `mailbox.password_ref`. The folder is selected **read-only** and
+   messages are fetched with `BODY.PEEK`, so nothing is deleted, moved or marked read. The server
+   filters by date, sender and subject words; headers and sizes come in batches of 200.
+5. **Window.** First run: the last 400 days. Later runs: from 7 days before the source's
+   `last_seen_at`. A `Date` header in the future counts as today. `--since` looks further back.
+6. **Once per email and source.** `mail_seen (msgid, source_id)` records each handled email
+   (`stored`, `duplicate` or `problem`). The row is written only after **all** of the email's
+   attachments were handled, so a run that dies midway retries the email; files already stored then
+   come back as duplicates (§3.1). A missing or malformed Message-ID is replaced by a hash of the
+   date, sender and subject. `--recheck` looks at handled emails again.
+7. **Attachments.** Every leaf part counts, including nested multiparts and forwarded emails: PDFs
+   (must start with `%PDF-`) and PDFs inside ZIPs. Limits: 60 MB per email (checked before
+   downloading), 25 MB per PDF, 50 PDFs per zip, 100 MB of PDFs per email.
+8. **Failures.**
+   - An unreadable email (broken zip, odd encoding) is reported with the error's type name only, and
+     the fetch carries on with the other emails.
+   - A mailbox, network or database error stops the run and marks nothing, so the next run retries.
+   - Any problem makes the command exit 2.
+9. **Output** lists statement ids and counts only: no addresses, subjects or message ids. Unexpected
+   errors show only their type (`HEARTHLEDGER_DEBUG=1` shows the details), because their text could
+   quote email content.
+
+`hearthledger mailbox check` logs in and counts matching emails without downloading.
+
+`hearthledger config set KEY VALUE` edits `config.local.toml` (mode 600) for a fixed list of keys:
+- Password settings accept only `keychain:<service>` names.
+- Values may not contain control characters or line breaks.
+- `mailbox.host` must be a well-known provider, because the app password is sent there. Any other host
+  the user writes into the file by hand.
+- The new file is parsed back before it replaces the old one, so a bad value can't lock commands out.
+- Comments in the file are not kept.
+
+Every CLI command first applies pending migrations (they only add). Each migration takes the write
+lock (`BEGIN IMMEDIATE`) and re-checks the version, so two commands starting together don't collide.
+
 ## 4. Dedupe
 
 ```
@@ -436,7 +487,9 @@ stateDiagram-v2
 | `user add`, `account add`, `group create`, `group join`, `group share`, `group unshare` | Onboarder | U1–U6 |
 | `source add`, `source list` | Onboarder | statement sources |
 | `ingest FILE --account A` | Blacksmith | insert parsed rows (JSON) with dedupe; all-or-nothing |
-| `fetch [--account] [--since]` | Postman | download new statements → `statements` (Phase 4) |
+| `fetch [--account] [--since] [--recheck]` | Postman | download new statement emails → `statements` (§3.2) |
+| `mailbox check [--account] [--since]` | Postman | log in, count matching emails, download nothing |
+| `config set KEY VALUE`, `config show` | Postman, Onboarder | local settings; secrets only as keychain names |
 | `statement add FILE --account A [--source] [--msgid]`, `statement list [--status]`, `statement layout S` | Postman, Blacksmith | private statement store (§3.1); listing never shows file paths; layout masks names and numbers |
 | `parse [--statement S] [--retry]` | Blacksmith | parse received statements → `transactions` (§3) |
 | `link [--days 60]` | Blacksmith | transfer linking (§5) |
@@ -450,7 +503,7 @@ stateDiagram-v2
 Every write command takes `--actor` (default: `$HEARTHLEDGER_ACTOR`, else `cli`).
 
 Exit `2` (needs attention): `link` created proposed links; `pending` returned rows; `parse` had a
-statement end `parse_failed` or `unbalanced`. Rows a user
+statement end `parse_failed` or `unbalanced`; `fetch` reported problems. Rows a user
 confirmed can only be changed by a user; a model batch touching one is rejected whole.
 
 ## 8. Gate scripts and ratings

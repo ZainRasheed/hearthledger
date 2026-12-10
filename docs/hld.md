@@ -78,7 +78,7 @@ flowchart LR
 
 | Agent | Normal run | Wakes the model when |
 |---|---|---|
-| Postman | `hearthledger fetch` | login fails, unknown attachment type, expected statement missing |
+| Postman | `hearthledger fetch` | login or network fails; a problem email (failed sender authentication, no PDF, locked zip, matches two accounts, unreadable) |
 | Blacksmith | `hearthledger parse` | zero rows, statement doesn't balance, unknown layout |
 | Summarizer | always uses the model, in batches of 20–30 rows | (always) |
 | Steward | `hearthledger health` | any stage failed or rated poorly |

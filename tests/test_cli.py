@@ -194,3 +194,64 @@ class StatementCommands(CliCase):
         code, data = self.run_cli("statement", "layout", sid)
         self.assertEqual(code, 1, data)
         self.assertIn("not a readable PDF", data["error"])
+
+
+class MailCommands(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.ok("init")
+
+    def test_config_set_and_show(self):
+        self.ok("config", "set", "mailbox.user", "asha@example.com")
+        shown = self.ok("config", "show")
+        self.assertEqual(shown["mailbox"]["user"], "asha@example.com")
+
+    def test_config_refuses_a_plain_password(self):
+        code, data = self.run_cli("config", "set", "mailbox.password_ref", "hunter2")
+        self.assertEqual(code, 1)
+        self.assertNotIn("hunter2", data["error"])
+
+    def test_fetch_without_sources_is_ok_and_opens_no_mailbox(self):
+        self.assertEqual(self.ok("fetch")["sources"], 0)
+
+    def test_fetch_without_mailbox_user_is_an_error(self):
+        asha = self.ok("user", "add", "Asha Test")["user_id"]
+        acc = self.ok("account", "add", "--user", asha, "--bank", "axis", "--last4", "0001")["account_id"]
+        self.ok("source", "add", "--account", acc, "--method", "email_subscription")
+        code, data = self.run_cli("fetch")
+        self.assertEqual(code, 1)
+        self.assertIn("mailbox.user", data["error"])
+
+    def test_fetch_problems_need_attention(self):
+        from hearthledger import mail
+        with mock.patch.object(mail, "fetch", return_value={"sources": 1, "messages_matched": 1, "already_seen": 0,
+                                                             "new_statements": [], "duplicates": 0,
+                                                             "problems": [{"problem": "x"}]}):
+            code, _ = self.run_cli("fetch")
+        self.assertEqual(code, 2)
+
+
+class AutoMigrate(CliCase):
+    def test_commands_apply_pending_migrations_first(self):
+        import sqlite3
+        self.ok("init")
+        path = os.path.join(self.home, "ledger.db")
+        conn = sqlite3.connect(path)
+        conn.execute("DROP TABLE mail_seen")
+        conn.execute("DELETE FROM schema_version WHERE version = 4")
+        conn.commit()
+        conn.close()
+        self.ok("user", "list")
+        conn = sqlite3.connect(path)
+        self.addCleanup(conn.close)
+        self.assertTrue(conn.execute("SELECT name FROM sqlite_master WHERE name='mail_seen'").fetchone())
+
+
+class UnexpectedErrors(CliCase):
+    def test_unexpected_exception_is_json_without_its_text(self):
+        self.ok("init")
+        with mock.patch("hearthledger.cli._dispatch", side_effect=RuntimeError("detail from an email")):
+            code, data = self.run_cli("user", "list")
+        self.assertEqual(code, 1)
+        self.assertIn("RuntimeError", data["error"])
+        self.assertNotIn("detail from an email", data["error"])
