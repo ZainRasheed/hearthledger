@@ -95,10 +95,12 @@ def _parser():
     tg = sub.add_parser("tag").add_subparsers(dest="action", required=True)
     tg.add_parser("auto", help="tag rows that bank rails or counterparty history settle (no model)")
     ask = sub.add_parser("ask", help="batched questions to users").add_subparsers(dest="action", required=True)
-    q = ask.add_parser("compose", help="gather one numbered message for a user")
-    q.add_argument("--user", required=True); q.add_argument("--max", type=int, default=10)
+    q = ask.add_parser("compose", help="gather one numbered message for a user, about accounts shared in a group")
+    q.add_argument("--user", required=True); q.add_argument("--group", required=True)
+    q.add_argument("--max", type=int, default=10)
     q = ask.add_parser("answer", help="record a user's answer to one item")
     q.add_argument("--batch", required=True); q.add_argument("--item", type=int, required=True)
+    q.add_argument("--by", required=True, help="user_id of the person answering (must be the one asked)")
     q.add_argument("--tags", help="comma-separated category tags"); q.add_argument("--summary")
     q.add_argument("--keep", action="store_true", help="the guess was right")
     yn = q.add_mutually_exclusive_group(); yn.add_argument("--yes", action="store_true")
@@ -107,6 +109,8 @@ def _parser():
     q = ask.add_parser("list"); q.add_argument("--open", action="store_true")
     q = ask.add_parser("show"); q.add_argument("batch")
     q = ask.add_parser("cancel", help="withdraw a batch nobody answered"); q.add_argument("batch")
+    q = ask.add_parser("expire", help="withdraw questions unanswered after N days")
+    q.add_argument("--days", type=int, default=7)
     rp = sub.add_parser("report", help="numbers for a month's summary")
     rp.add_argument("--month", required=True)
     who = rp.add_mutually_exclusive_group(); who.add_argument("--group"); who.add_argument("--user")
@@ -233,7 +237,7 @@ def _dispatch(args, cfg, conn):
     if c == "tag" and a == "auto":
         return summarizer.auto_tag(conn, actor=act)
     if c == "ask" and a == "compose":
-        q = summarizer.compose(conn, args.user, actor=act, max_items=args.max,
+        q = summarizer.compose(conn, args.user, args.group, actor=act, max_items=args.max,
                                ask_below=cfg.data["summarizer"]["ask_below_confidence"])
         return q or {"batch_id": None}
     if c == "ask" and a == "answer":
@@ -241,11 +245,13 @@ def _dispatch(args, cfg, conn):
         if args.amount and (share is None or share <= 0):
             raise ValueError("--amount must be a positive rupee amount")
         tags = [t.strip() for t in args.tags.split(",") if t.strip()] if args.tags else None
-        return summarizer.answer(conn, args.batch, args.item, actor=act, tags=tags, summary=args.summary,
+        return summarizer.answer(conn, args.batch, args.item, by=args.by, actor=act, tags=tags, summary=args.summary,
                                  keep=args.keep, yes=True if args.yes else False if args.no else None,
                                  share_minor=share, text=args.text)
     if c == "ask" and a == "list":
         return {"batches": summarizer.list_batches(conn, open_only=args.open)}
+    if c == "ask" and a == "expire":
+        return summarizer.expire(conn, args.days, actor=act)
     if c == "ask" and a == "cancel":
         return summarizer.cancel(conn, args.batch, actor=act)
     if c == "ask" and a == "show":

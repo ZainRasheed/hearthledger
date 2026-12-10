@@ -460,37 +460,56 @@ Effective spend (view `v_effective_spend`):
   | charge | debit | `fees` | 0.95 |
   | atm | debit | `cash` | 0.95 |
 
-- **History.** Only earlier rows of the **same counterparty and direction** count, and transfer
-  rows are left out. Two cases settle a tag:
-  - A user confirmed the counterparty's tag before: confidence 0.9, and its summary is copied.
-  - At least 3 earlier rows exist, all with the same tags, and none below 0.6: confidence 0.75.
-  - Anything mixed is left for the model.
-- Answers from users become history, so the same counterparty is never asked twice.
+  A rule also needs a strict, anchored narration pattern (e.g. `Int.Pd`, `CHGS`/`GST`, a leading
+  `ATM`). The rail classifier is loose, so "…PREPAID RECHARGE" or "…SPRINT PD LTD" are left for the
+  model instead.
+- **History.** Only earlier rows of the **same person's accounts, same counterparty and direction**
+  count. Transfer rows are left out. Summaries are never copied. Two cases settle a tag:
+  - The same person confirmed the counterparty's tag before: confidence 0.9. For a counterparty of
+    kind `person` the amount must also be within 10%, since payments to people vary.
+  - For non-person counterparties only: at least 3 earlier rows, all with the same tags, each from
+    the user, a rule, or the model at 0.8 or more: confidence 0.7. Tags made by history never count
+    as evidence, so guesses can't snowball.
+  - Anything else is left for the model.
+- Answers become history for that person only, so the same counterparty is rarely asked twice.
 
-**With the model.** `pending` gives each row's counterparty and its earlier tags and last summary.
+**With the model.** `pending` gives each row's counterparty, and from the same person's earlier rows
+its `confirmed_tags` and `guessed_tags` (kept apart) and last summary.
 The model returns a batch for `apply`: tags from the vocabulary, a summary of 8 words or fewer, a
 confidence and a reason.
 
-**Questions** (`ask compose --user U`). These go into one numbered message, at most 10 items, about
-the user's own accounts only, in this order:
-1. Proposed transfer links: yes/no.
+**Questions** (`ask compose --user U --group G`). These go into one numbered message, at most 10
+items, sent in group G's chat. Only accounts U shared into G are asked about; an unshared account is
+never mentioned. Order:
+1. Proposed transfer links where U's account paid, and the receiving account (if any) is shared into
+   G too. The payer is the one asked. A row in a proposed link isn't also asked as a tag.
 2. On-behalf candidates (§5.4). For each confirmed `user_to_user` credit, take the best debit by the
    same user in the 30 days before it. It must be at least the transfer amount and paid to a merchant
-   or unknown counterparty. The closest amount wins, then the closest date. The answer is yes, no, or
-   the amount it covered. Each transfer is asked about only once.
+   or unknown counterparty, and not already fully shared. The closest amount wins, then the closest
+   date. The suggested share is the smaller of what's left on the transfer and what's left unshared
+   on the payment. One payment is offered at most once per batch. The answer is yes, no, or the
+   amount it covered. Each transfer is asked about only once.
 3. Model guesses below `summarizer.ask_below_confidence`, which defaults to 0.6.
 
 Each item stores the line that was shown. Asked rows go to `state=asked`. The message shows the date,
-the amount, the counterparty name and the account as `label ••last4`. It never shows raw narration
-or full numbers.
+the amount, the counterparty name and the account as `label ••last4`. Names are cleaned first: UPI
+handles become "UPI payee", runs of 5+ digits become "…", anything like `(ref q_…)` is removed, and
+names are cut to 30 characters. It never shows raw narration or full numbers.
 
-**Answers** (`ask answer --batch B --item N` with `--tags`/`--summary`, `--keep`, `--yes`/`--no`
-and `--amount`):
-- They are applied as `source=user`, and the row becomes `confirmed`.
-- The model's earlier guesses are marked `kept` or `corrected`. The Steward rates tag accuracy
-  from this.
+**Answers** (`ask answer --batch B --item N --by U` with `--tags`/`--summary`, `--keep`,
+`--yes`/`--no` and `--amount`):
+- Only U, the person the batch was for, can answer it.
+- Flags must fit the item: tag items take tags, a note or keep; link items yes/no; on-behalf items
+  yes/no and an amount.
+- Tags or keep are applied as `source=user`, and the row becomes `confirmed`. The model's earlier
+  guesses are marked `kept` or `corrected`; the Steward rates tag accuracy from this. `--keep` needs
+  a guess to keep.
+- A note alone sets the summary and leaves the guess a guess.
+- A link answer needs the link still `proposed`; a yes also needs neither side linked elsewhere.
 - Each item can be answered once.
 - `ask cancel B` withdraws a batch nobody answered, for example one that couldn't be sent.
+- `ask expire --days N` (the gate runs it with 7) withdraws questions unanswered for N days, so
+  their rows can be asked again in a new batch.
 
 **Period report** (`report --month YYYY-MM [--user|--group]`) gives:
 - spend by tag, using effective spend (§5.4);
@@ -548,7 +567,7 @@ stateDiagram-v2
 | `tag auto` | Summarizer | tag rows that rules or history settle, no model (§5.5); exit 2 if rows are left |
 | `pending --limit N` | Summarizer | untagged rows with counterparty history hints |
 | `apply FILE` | Summarizer | tags, summaries, assumptions in one transaction |
-| `ask compose --user U`, `ask answer`, `ask list [--open]`, `ask show B`, `ask cancel B` | Summarizer | batched questions (§5.5) |
+| `ask compose --user U --group G`, `ask answer … --by U`, `ask list [--open]`, `ask show B`, `ask cancel B`, `ask expire --days N` | Summarizer | batched questions (§5.5) |
 | `report --month YYYY-MM [--user\|--group]` | Summarizer | numbers for the month's summary |
 | `health` | Steward | stuck statements, failed stages, overdue sources |
 | `run start`, `run stage`, `run finish`, `run rate` | Steward, gates | runs and stage_runs |

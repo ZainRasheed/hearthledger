@@ -284,31 +284,44 @@ class SummarizerCommands(Flow):
         code, data = self.run_cli("pending")
         self.assertEqual(code, 2)
         [row] = data["rows"]
-        self.assertEqual((row["amount"], row["history"]["tags"]), ("-40.00", {}))
+        self.assertEqual((row["amount"], row["history"]["confirmed_tags"]), ("-40.00", {}))
+
+    def group(self):
+        g = self.ok("group", "create", "Home", "--owner", self.asha)["group_id"]
+        self.ok("group", "share", g, "--account", self.acc, "--user", self.asha)
+        return g
+
+    def test_expire(self):
+        self.assertEqual(self.ok("ask", "expire", "--days", "7"), {"expired": 0})
 
     def test_ask_compose_answer_list_show(self):
+        g = self.group()
         self.ingest({"tx_date": "02-11-2026", "amount": "-40.00", "narration": "UPI/Tea"})
         code, data = self.run_cli("pending")
         tx = data["rows"][0]["tx_id"]
         self.apply([{"tx_id": tx, "tags": ["other"], "source": "model", "confidence": 0.2}])
-        q = self.ok("ask", "compose", "--user", self.asha)
+        q = self.ok("ask", "compose", "--user", self.asha, "--group", g)
         self.assertEqual(q["items"][0]["tx_id"], tx)
         self.assertIn("1.", q["text"])
-        self.assertEqual(self.ok("ask", "compose", "--user", self.asha), {"batch_id": None})
+        self.assertEqual(self.ok("ask", "compose", "--user", self.asha, "--group", g), {"batch_id": None})
         [b] = self.ok("ask", "list", "--open")["batches"]
         self.assertEqual(b["batch_id"], q["batch_id"])
         shown = self.ok("ask", "show", q["batch_id"])
         self.assertIn("Guess", shown["items"][0]["line"])
-        self.ok("ask", "answer", "--batch", q["batch_id"], "--item", "1", "--tags", "dining",
+        code, _ = self.run_cli("ask", "answer", "--batch", q["batch_id"], "--item", "1", "--by", self.ravi,
+                               "--tags", "dining")
+        self.assertEqual(code, 1)
+        self.ok("ask", "answer", "--batch", q["batch_id"], "--item", "1", "--by", self.asha, "--tags", "dining",
                 "--summary", "Tea", "--text", "1 dining tea")
         self.assertEqual(self.ok("ask", "list", "--open")["batches"], [])
         code, data = self.run_cli("ask", "cancel", q["batch_id"])
         self.assertEqual(code, 1)
-        code, data = self.run_cli("ask", "answer", "--batch", q["batch_id"], "--item", "1", "--keep")
+        code, data = self.run_cli("ask", "answer", "--batch", q["batch_id"], "--item", "1", "--by", self.asha, "--keep")
         self.assertEqual(code, 1)
 
     def test_answer_amount_is_parsed_as_rupees(self):
-        code, data = self.run_cli("ask", "answer", "--batch", "q_x", "--item", "1", "--yes", "--amount", "abc")
+        code, data = self.run_cli("ask", "answer", "--batch", "q_x", "--item", "1", "--by", self.asha, "--yes",
+                                  "--amount", "abc")
         self.assertEqual(code, 1)
 
     def test_report_month(self):
